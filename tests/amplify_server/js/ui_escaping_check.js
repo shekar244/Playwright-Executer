@@ -62,14 +62,19 @@ const unescape = (s) => s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace
 function makeContext(files) {
   const els = {};
   const listeners = {};
-  const make = (id) => ({
-    id, innerHTML: '', textContent: '', value: '', checked: false, disabled: false, hidden: false, href: '', src: '', open: false,
-    style: {}, dataset: {}, options: [], className: '',
-    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    addEventListener() {}, appendChild() {}, remove() {}, scrollIntoView() {}, focus() {}, setAttribute() {}, select() {},
-    querySelectorAll: () => [], querySelector: () => null, closest: () => null, matches: () => false,
-    get parentElement() { return make('parent'); }, getContext: () => ({}),
-  });
+  const make = (id) => {
+    const attributes = {};
+    return {
+      id, innerHTML: '', textContent: '', value: '', checked: false, disabled: false, hidden: false, href: '', src: '', open: false,
+      style: {}, dataset: {}, options: [], className: '',
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      addEventListener() {}, appendChild() {}, remove() {}, scrollIntoView() {}, focus() {}, select() {},
+      getAttribute: (name) => attributes[name] ?? null,
+      setAttribute: (name, value) => { attributes[name] = String(value); },
+      querySelectorAll: () => [], querySelector: () => null, closest: () => null, matches: () => false,
+      get parentElement() { return make('parent'); }, getContext: () => ({}),
+    };
+  };
   const document = {
     getElementById: (id) => (els[id] ||= make(id)), querySelectorAll: () => [], hidden: false, body: make('body'),
     createElement: () => make('created'), contains: () => true, activeElement: null, execCommand: () => false,
@@ -222,9 +227,9 @@ async function checkGrid() {
     problems.push(`grid pytest args: words formed wrongly: ${JSON.stringify(words)}`);
   }
   const chosen = JSON.parse(evalIn(ctx, `JSON.stringify(_gridChosenArgs(${JSON.stringify([
-    { flag: '--env', kind: 'environment', style: 'separate' }, { flag: '-m', kind: 'choice', style: 'separate', values: ['smoke'] },
+    { flag: '--env', kind: 'choice', style: 'separate', values: ['qa3'] }, { flag: '-m', kind: 'choice', style: 'separate', values: ['smoke'] },
     { flag: '--lf', kind: 'switch', style: 'switch' }, { flag: '--x', kind: 'choice', style: 'joined', values: ['a'] }])},
-    ${JSON.stringify({ '-m': 'smoke', '--lf': true, '--x': '' })}, 'qa3'))`));
+    ${JSON.stringify({ '--env': 'qa3', '-m': 'smoke', '--lf': true, '--x': '' })}))`));
   if (JSON.stringify(chosen) !== JSON.stringify([{ flag: '--env', style: 'separate', value: 'qa3' },
     { flag: '-m', style: 'separate', value: 'smoke' }, { flag: '--lf', style: 'switch', value: null }])) {
     problems.push(`grid pytest args: the chosen arguments are wrong: ${JSON.stringify(chosen)}`);
@@ -238,6 +243,18 @@ function checkDashboard() {
   const files = { respond: () => json({}) };
   const { ctx, els } = makeContext(files);
   load(ctx, 'dashboard.js');
+  evalIn(ctx, "_dEl('dashPodToggle').setAttribute('aria-expanded', 'false')");
+  evalIn(ctx, "_dEl('dashPodView').hidden = true");
+  evalIn(ctx, 'dashTogglePods()');
+  if (els.dashPodToggle.getAttribute('aria-expanded') !== 'true' || els.dashPodView.hidden
+      || els.dashPodToggle.textContent !== '▼ Collapse') {
+    problems.push('dashboard pods: expand did not reveal the pod view');
+  }
+  evalIn(ctx, 'dashTogglePods()');
+  if (els.dashPodToggle.getAttribute('aria-expanded') !== 'false' || !els.dashPodView.hidden
+      || els.dashPodToggle.textContent !== '▶ Expand') {
+    problems.push('dashboard pods: collapse did not hide the pod view');
+  }
   const n = H0;                                        // a number field that holds markup
   evalIn(ctx, `_renderPods(${JSON.stringify([
     { pod: H0, browser: H1, runs: n, chunks: n, tests: n, passed: n, failed: n, last_ms: n },
@@ -247,6 +264,10 @@ function checkDashboard() {
       totals: { passed: n, failed: n, broken: n, skipped: n }, repo: H5, sha: H0, has_report: true },
     { id: H1, source: 'grid', started_ms: 1700000000000, environment: null, browsers: [], status: 'passed', duration_s: 3,
       pods: [], totals: { passed: 1, failed: 0, broken: 0, skipped: 0 }, repo: '', sha: '', has_report: false }])})`);
+  evalIn(ctx, '_dash.canDeleteRuns = true');
+  evalIn(ctx, `_renderRuns(${JSON.stringify([
+    { id: H3, source: H0, started_ms: 1700000000000, environment: H1, browsers: [H0], status: H4, duration_s: 3,
+      pods: [H1], totals: { passed: 1, failed: 0, broken: 0, skipped: 0 }, repo: '', sha: '', has_report: false }])})`);
   evalIn(ctx, `_renderKpis(${JSON.stringify({ runs: n, running: n, failed_runs: n, total: n, passed: n, failed: n, broken: n, skipped: n,
     pass_rate: n, avg_test_s: n, pods: n })})`);
   evalIn(ctx, `_renderBanner(${JSON.stringify({ sources: { grid: { configured: true, reachable: false, error: H0 } },

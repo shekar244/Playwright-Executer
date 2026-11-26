@@ -333,7 +333,7 @@ def kpis(runs: list[dict]) -> dict:
 # ── The two payloads the dashboard uses ───────────────────────────────────────
 
 def build_overview(*, grid_list: list[dict], fetch_grid_details: Callable[[list[str]], dict[str, dict]],
-                   local_records: list[dict], filters: Filters, grid_status: dict) -> dict:
+                   local_records: list[dict], filters: Filters, grid_status: dict, can_delete_runs: bool = False) -> dict:
     """Everything the dashboard shows for one set of filters.
 
     grid_list           the coordinator's run list (cheap: environment, browsers, created_at per run)
@@ -394,7 +394,7 @@ def build_overview(*, grid_list: list[dict], fetch_grid_details: Callable[[list[
         "by_environment": _by(in_view, lambda run, c: run["environment"]),
         "by_day": trend_by_day(in_view, f.zone),
         "pods": pod_stats(before_pod),
-        "runs": rows, "truncated": len(in_view) > MAX_RUN_ROWS,
+        "runs": rows, "can_delete_runs": can_delete_runs, "truncated": len(in_view) > MAX_RUN_ROWS,
         "grid_runs_examined": len(grid_runs),
         "grid_runs_skipped": max(0, len(wanted) - len(grid_runs)),      # listed but couldn't be read
         "grid_runs_matched": len(matching) if f.source != LOCAL else 0,

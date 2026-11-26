@@ -150,27 +150,22 @@ def test_the_token_is_write_only(admin, coordinator):
     for response in (r, admin.get("/api/admin/grid")):
         assert TOKEN not in response.get_data(as_text=True)
     assert admin.get("/api/admin/grid").get_json() == {
-        "coordinator_url": coordinator.url, "url_source": "saved", "has_token": True, "token_source": "saved",
-        "environments": [], "default_environment": ""}
+        "coordinator_url": coordinator.url, "url_source": "saved", "has_token": True, "token_source": "saved"}
 
 
-def test_grid_environments_can_be_configured_and_validated(admin, coordinator):
+def test_grid_environment_fields_are_no_longer_saved_by_the_admin_endpoint(admin, coordinator):
     r = save(admin, coordinator_url=coordinator.url,
              api_token=TOKEN, environments=["dev", "qa", "prod"], default_environment="prod")
     assert r.status_code == 200
     data = admin.get("/api/admin/grid").get_json()
-    assert data["environments"] == ["dev", "qa", "prod"]
-    assert data["default_environment"] == "prod"
-    assert ss.load_grid_environments() == {"environments": ["dev", "qa", "prod"], "default_environment": "prod"}
-
-    bad = save(admin, environments=["qa", "prod"], default_environment="staging")
-    assert bad.status_code == 400
+    assert "environments" not in data and "default_environment" not in data
+    assert ss.load_grid_environments() == {"environments": [], "default_environment": ""}
 
 
 def test_saving_checks_the_connection_and_says_what_is_on_offer(admin, coordinator):
     status = save(admin, coordinator_url=coordinator.url, api_token=TOKEN).get_json()["status"]
     assert status == {"configured": True, "reachable": True, "url": coordinator.url, "error": None,
-                      "environments": 2, "browsers": 3}
+                      "browsers": 3}
 
 
 def test_a_wrong_token_is_reported_not_hidden(admin, coordinator):
@@ -210,7 +205,7 @@ def test_changes_are_audit_logged_without_the_secret(admin, coordinator):
 
 # ── the Grid tab uses what the admin saved ────────────────────────────────────
 
-def test_users_get_environments_and_browsers_once_an_admin_has_set_it_up(admin, user, coordinator):
+def test_users_get_browsers_once_an_admin_has_set_it_up(admin, user, coordinator):
     before = user.get("/api/grid/config")
     assert before.status_code == 503 and "Admin Panel" in before.get_json()["error"]
     assert user.get("/api/grid/status").get_json() == {"configured": False, "reachable": False}
@@ -219,7 +214,8 @@ def test_users_get_environments_and_browsers_once_an_admin_has_set_it_up(admin, 
 
     cfg = user.get("/api/grid/config")
     assert cfg.status_code == 200
-    assert cfg.get_json()["environments"] == ["qa", "stage"] and cfg.get_json()["browsers"] == ["chromium", "firefox", "edge"]
+    assert "environments" not in cfg.get_json() and "default_environment" not in cfg.get_json()
+    assert cfg.get_json()["browsers"] == ["chromium", "firefox", "edge"]
     assert coordinator.calls[-1] == TOKEN                         # the saved token really was sent
     assert user.get("/api/grid/status").get_json()["reachable"] is True
 

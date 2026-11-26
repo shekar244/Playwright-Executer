@@ -103,6 +103,11 @@ def test_overview_shows_grid_and_local_runs_together(admin, coordinator):
     assert out["kpis"]["runs"] == 2 and out["kpis"]["total"] == 4 and out["kpis"]["failed"] == 1
     assert out["sources"]["grid"]["reachable"] is True and out["sources"]["local"]["runs"] == 1
     assert out["facets"]["environments"] == ["local", "qa"] and out["facets"]["pods"] == ["pw-edge-1", "pw-firefox-1"]
+    assert out["can_delete_runs"] is True
+
+
+def test_overview_does_not_offer_run_deletion_to_regular_users(user, coordinator):
+    assert user.get("/api/dashboard/overview").get_json()["can_delete_runs"] is False
 
 
 def test_filters_reach_the_logic(admin, coordinator):

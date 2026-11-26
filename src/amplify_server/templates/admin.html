@@ -263,7 +263,7 @@
       <span class="count-badge" id="gridCoordBadge">loading</span>
     </div>
     <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
-      <div class="hint">Where the Grid tab sends distributed runs. Without it the Grid tab can't list environments or browsers. Applies to every user. The token is never shown again once saved.</div>
+      <div class="hint">Where the Grid tab sends distributed runs. Without it the Grid tab can't list browsers. Applies to every user. The token is never shown again once saved.</div>
       <div class="sc-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
         <div class="field"><label style="font-size:11px;font-weight:600;">Coordinator URL</label><input type="text" id="gc_url" placeholder="http://central-coordinator-svc:8000" autocomplete="off"></div>
         <div class="field"><label style="font-size:11px;font-weight:600;">API Token</label><input type="password" id="gc_token" placeholder="Shared secret (X-API-Token)" autocomplete="new-password"></div>
@@ -286,15 +286,17 @@
     </div>
     <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
       <div class="hint">The pytest options every Grid run passes to the runner pods, and the values users may pick for them
-        in the Grid tab's <strong>New run</strong> form. <em>Run's environment</em> is a dropdown of its values (the environment names, which the
-        coordinator's <code>SUPPORTED_ENVIRONMENTS</code> must include): the choice is the run's environment (TEST_ENV on
-        the pods, the Runs list) and this option's value (e.g. <code>--env qa3</code>); <em>Pick from values</em> becomes a dropdown (values separated by commas);
+        in the Grid tab's <strong>New run</strong> form. <em>Pick from values</em> becomes a dropdown (values separated by commas);
         <em>On/off switch</em> passes the bare option when ticked. The options must exist in the test repo (its
-        <code>conftest.py</code> or a plugin) or pytest stops with "unrecognized arguments". Applies to every user.</div>
+        <code>conftest.py</code> or a plugin) or pytest stops with "unrecognized arguments". Turn off <em>Show in New run</em>
+        to apply the saved default without exposing a selector. Runner options such as <code>-n</code>,
+        <code>-o</code>, <code>--alluredir</code> and <code>--headed</code> can be configured the same way.
+        Applies to every user.</div>
       <div class="grid-scroll" style="overflow-x:auto;">
         <table class="admin-table" id="gridArgsTable" style="width:100%;min-width:980px;">
           <thead><tr><th>Label in Grid tab</th><th>pytest option</th><th>Value comes from</th><th>Format</th>
-            <th>Values (comma-separated)</th><th>Default</th><th>Required</th><th>Passed as</th><th></th></tr></thead>
+            <th>Values (comma-separated)</th><th>Default</th><th>Required</th><th>Show in New run</th>
+            <th>Passed as</th><th></th></tr></thead>
           <tbody id="gridArgsBody"></tbody>
         </table>
       </div>
@@ -303,7 +305,6 @@
         <button class="btn btn-accent" type="button" onclick="saveGridArgs()">Save pytest arguments</button>
         <span id="gridArgsStatus" class="hint"></span>
       </div>
-      <div id="gridArgsReserved" class="hint"></div>
     </div>
   </div>
   </div>
@@ -649,7 +650,7 @@ async function saveGridCoordinator() {
     status.textContent = 'Saved — no coordinator URL is set, so the Grid tab stays unavailable';
   } else if (s.reachable) {
     status.style.color = 'var(--green)';
-    status.textContent = `Saved — connected (${s.environments} environment${s.environments === 1 ? '' : 's'}, ${s.browsers} browser${s.browsers === 1 ? '' : 's'} available)`;
+    status.textContent = `Saved — connected (${s.browsers} browser${s.browsers === 1 ? '' : 's'} available)`;
   } else {
     status.style.color = 'var(--red)';
     status.textContent = `Saved, but the coordinator isn't answering: ${s.error || 'unknown error'}`;
@@ -660,7 +661,7 @@ async function saveGridCoordinator() {
 // ── Grid pytest arguments ────────────────────────────────────────────────────
 // Built with DOM calls (never innerHTML), so labels, options and values typed here cannot inject markup.
 let _gridArgs = [];
-const _GA_KINDS = [['environment', "Run's environment"], ['choice', 'Pick from values'], ['switch', 'On/off switch']];
+const _GA_KINDS = [['choice', 'Pick from values'], ['switch', 'On/off switch']];
 const _GA_STYLES = [['separate', '--opt value'], ['joined', '--opt=value']];
 
 function _gaEl(tag, props, children) {
@@ -678,7 +679,7 @@ function _gaSelect(options, value, onchange, disabled) {
 function _gaPassedAs(a) {
   if (!a.flag) return '';
   if (a.kind === 'switch') return a.default ? `${a.flag}` : `${a.flag} (when ticked)`;
-  const value = a.default || (a.values || [])[0] || (a.kind === 'environment' ? '<environment>' : '<value>');
+  const value = a.default || (a.values || [])[0] || '<value>';
   return a.style === 'joined' ? `${a.flag}=${value}` : `${a.flag} ${value}`;
 }
 
@@ -696,7 +697,7 @@ function renderGridArgs() {
     const style = _gaSelect(_GA_STYLES, a.style === 'joined' ? 'joined' : 'separate',
       (e) => { a.style = e.target.value; refresh(); }, a.kind === 'switch');
     const values = _gaEl('input', { type: 'text', value: (a.values || []).join(', '),
-      placeholder: a.kind === 'environment' ? 'qa3, int, prod' : 'smoke, regression', disabled: a.kind === 'switch',
+      placeholder: 'smoke, regression', disabled: a.kind === 'switch',
       onchange: (e) => { a.values = e.target.value.split(',').map(v => v.trim()).filter(Boolean); renderGridArgs(); } });
     let def;
     if (a.kind === 'choice') {
@@ -712,29 +713,29 @@ function renderGridArgs() {
     }
     const required = _gaEl('input', { type: 'checkbox', checked: !!a.required, disabled: a.kind !== 'choice',
       onchange: (e) => { a.required = e.target.checked; } });
+    const visible = _gaEl('input', { type: 'checkbox', checked: a.visible !== false,
+      onchange: (e) => { a.visible = e.target.checked; } });
     const remove = _gaEl('button', { type: 'button', className: 'btn btn-sm', textContent: '✕', title: 'Remove',
       onclick: () => { _gridArgs.splice(i, 1); renderGridArgs(); } });
-    body.append(_gaEl('tr', {}, [label, flag, kind, style, values, def, required, preview, remove]
+    body.append(_gaEl('tr', {}, [label, flag, kind, style, values, def, required, visible, preview, remove]
       .map(c => _gaEl('td', {}, [c]))));
   });
   if (!_gridArgs.length) {
-    body.append(_gaEl('tr', {}, [_gaEl('td', { colSpan: 9, className: 'hint',
-      textContent: 'No extra arguments: runs pass only the tests (the environment still reaches the pods as TEST_ENV).' })]));
+    body.append(_gaEl('tr', {}, [_gaEl('td', { colSpan: 10, className: 'hint',
+      textContent: 'No extra arguments: runs pass only the tests.' })]));
   }
   const badge = document.getElementById('gridArgsBadge');
   badge.textContent = `${_gridArgs.length} argument${_gridArgs.length === 1 ? '' : 's'}`;
 }
 
 function addGridArg() {
-  _gridArgs.push({ label: '', flag: '', kind: 'choice', style: 'separate', values: [], default: '', required: false });
+  _gridArgs.push({ label: '', flag: '', kind: 'choice', style: 'separate', values: [], default: '', required: false, visible: true });
   renderGridArgs();
 }
 
 async function loadGridArgs() {
   const d = await api('/api/admin/grid/pytest-args');
   _gridArgs = (d.arguments || []).map(a => ({ ...a }));
-  document.getElementById('gridArgsReserved').textContent =
-    `Set by the runner itself, so not configurable: ${(d.reserved || []).join(' ')}`;
   renderGridArgs();
 }
 
@@ -745,10 +746,9 @@ async function saveGridArgs() {
   const r = await api('/api/admin/grid/pytest-args', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ arguments: _gridArgs.map(a => {
-      const out = { label: a.label, flag: a.flag, kind: a.kind };
+      const out = { label: a.label, flag: a.flag, kind: a.kind, visible: a.visible !== false };
       if (a.kind !== 'switch') out.style = a.style === 'joined' ? 'joined' : 'separate';
       if (a.kind === 'choice') Object.assign(out, { values: a.values || [], default: a.default || '', required: !!a.required });
-      if (a.kind === 'environment') Object.assign(out, { values: a.values || [], default: a.default || '' });
       if (a.kind === 'switch') out.default = !!a.default;
       return out;
     }) }),

@@ -49,8 +49,6 @@
         <div class="dc-actions">
           <button class="btn btn-sm" onclick="dashResetFilters()">Reset</button>
           <button class="btn btn-sm" onclick="loadDashboard()">⟳ Refresh</button>
-          <button class="btn btn-sm" style="color:var(--red);border-color:var(--red);" onclick="clearHistory()"
-                  title="Removes your local Executor run history. Grid runs are not affected.">Clear local history</button>
         </div>
       </div>
       <div class="dc-chips" id="dashChips"></div>
@@ -82,8 +80,10 @@
         <h3>Pods</h3>
         <span class="dc-dim" id="dashPodCount"></span>
         <span class="dc-dim" style="margin-left:auto;">Click a pod to see only what it executed</span>
+        <button type="button" class="btn btn-sm" id="dashPodToggle" data-dash-pods-toggle
+                aria-expanded="false" aria-controls="dashPodView">▶ Expand</button>
       </div>
-      <div style="overflow-x:auto;max-height:300px;overflow-y:auto;">
+      <div id="dashPodView" hidden style="overflow-x:auto;max-height:300px;overflow-y:auto;">
         <table class="history-tbl" id="dashPodTable">
           <thead><tr><th>Pod</th><th>Browser</th><th>Runs</th><th>Chunks</th><th>Tests</th><th>Passed</th><th>Failed</th><th>Pass rate</th><th>Last active</th></tr></thead>
           <tbody id="dashPodBody"></tbody>
@@ -103,6 +103,7 @@
           <thead style="position:sticky;top:0;z-index:2;"><tr>
             <th>Started</th><th>Source</th><th>Environment</th><th>Browsers</th><th>Status</th>
             <th>Passed</th><th>Failed</th><th>Skipped</th><th>Duration</th><th>Pods</th><th>Report</th>
+            {% if user.is_admin %}<th>Actions</th>{% endif %}
           </tr></thead>
           <tbody id="dashRunBody"></tbody>
         </table>
@@ -216,6 +217,8 @@
 .dmono { font-family:var(--mono); font-size:11.5px; }
 .dlink { background:none; border:0; padding:0; font:inherit; color:var(--accent); cursor:pointer; text-align:left; }
 .dlink:hover { text-decoration:underline; }
+.dc-delete { color:var(--red); }
+.dc-delete:disabled { cursor:wait; opacity:.6; }
 .dbar { display:inline-block; width:70px; height:6px; border-radius:3px; background:var(--red-glow); vertical-align:middle; overflow:hidden; }
 .dbar > i { display:block; height:100%; background:var(--green); }
 #dashRunBody tr.dc-clickable { cursor:pointer; }

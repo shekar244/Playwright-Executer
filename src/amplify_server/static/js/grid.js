@@ -12,7 +12,6 @@ let _gridConfigLoaded = false;
 let _gridTimer = null;
 let _gridLivePods = new Set();     // pods that serve a live view (from the last pod list)
 let _gridArgDefs = [];             // extra pytest arguments configured in Admin → Grid
-let _gridEnvs = { list: [], def: '' };   // environments a run may use (Admin → Grid Environments, else the coordinator's)
 
 const _gEsc = (v) => String(v ?? '').replace(/[&<>"']/g, c => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -105,10 +104,9 @@ function _gridArgWords(args) {
 }
 
 // The run's arguments for the current choice in the form (mirrors grid_args.resolve).
-function _gridChosenArgs(defs, selection, environment) {
+function _gridChosenArgs(defs, selection) {
   return _gList(defs).flatMap(d => {
     if (!d || typeof d.flag !== 'string') return [];
-    if (d.kind === 'environment') return environment ? [{ flag: d.flag, style: d.style, value: environment }] : [];
     if (d.kind === 'switch') return selection[d.flag] ? [{ flag: d.flag, style: 'switch', value: null }] : [];
     const value = selection[d.flag];
     return value ? [{ flag: d.flag, style: d.style, value }] : [];
@@ -123,18 +121,10 @@ function _gridArgSelection() {
   return selection;
 }
 
-// The run's environment: the "Run's environment" argument's dropdown, or the default environment without one.
-function _gridRunEnvironment() {
-  const el = document.querySelector('#gridArgs [data-grid-env]');
-  return el ? el.value : (_gridEnvs.def || '');
-}
-
 function _gridUpdateArgPreview() {
-  const env = _gridRunEnvironment();
-  const words = _gridArgWords(_gridChosenArgs(_gridArgDefs, _gridArgSelection(), env));
+  const words = _gridArgWords(_gridChosenArgs(_gridArgDefs, _gridArgSelection()));
   const args = words.length ? words.map(w => (/\s/.test(w) ? `'${w}'` : w)).join(' ') : 'none';
-  const envNote = document.querySelector('#gridArgs [data-grid-env]') || !env ? '' : `Environment: ${env} (default) · `;
-  document.getElementById('gridEnvArg').textContent = `${envNote}Pod arguments: ${args}`;
+  document.getElementById('gridEnvArg').textContent = `Pod arguments: ${args}`;
 }
 
 // Built with DOM calls: labels, options and values come from the Admin Panel and are never parsed as HTML.
@@ -142,7 +132,7 @@ function _gridRenderArgs(defs) {
   const box = document.getElementById('gridArgs');
   box.replaceChildren();
   _gList(defs).forEach(d => {
-    if (!d || typeof d.flag !== 'string') return;
+    if (!d || typeof d.flag !== 'string' || d.visible === false) return;
     const field = document.createElement('div');
     field.className = 'field';
     const label = document.createElement('label');
@@ -152,20 +142,6 @@ function _gridRenderArgs(defs) {
     hint.textContent = d.flag;
     label.append(hint);
     let input;
-    if (d.kind === 'environment') {
-      // The run's environment and this option's value: one dropdown of the environments a run may use.
-      input = document.createElement('select');
-      _gList(_gridEnvs.list).forEach(env => {
-        const o = document.createElement('option');
-        o.value = String(env); o.textContent = String(env); o.selected = env === _gridEnvs.def;
-        input.append(o);
-      });
-      input.dataset.gridEnv = '1';
-      input.addEventListener('change', _gridUpdateArgPreview);
-      field.append(label, input);
-      box.append(field);
-      return;
-    }
     if (d.kind === 'switch') {
       input = document.createElement('input');
       input.type = 'checkbox';
@@ -192,7 +168,6 @@ function _gridRenderArgs(defs) {
 
 async function _gridLoadConfig() {
   const cfg = await _gFetch('/api/grid/config');
-  _gridEnvs = { list: _gList(cfg.environments), def: cfg.default_environment || _gList(cfg.environments)[0] || '' };
   try {
     _gridArgDefs = _gList((await _gFetch('/api/grid/pytest-args')).arguments);
   } catch (e) {
@@ -240,7 +215,6 @@ async function gridStartRun() {
   const repoPath = _gridRepoPath();
   const payload = {
     tests, browsers,
-    environment: _gridRunEnvironment(),
     chunk_size: parseInt(document.getElementById('gridChunk').value, 10) || 3,
     pytest_args: _gridArgSelection(),
   };
@@ -257,7 +231,7 @@ async function gridStartRun() {
     });
     const from = run.repo && run.sha ? ` from ${run.repo}@${String(run.sha).slice(0, 7)}` : '';
     msg.className = 'grid-msg';
-    msg.textContent = `Started ${run.run_id}${from}: ${run.chunks_queued} chunks on ${_gList(run.browsers).join(', ')} (${run.environment})`;
+    msg.textContent = `Started ${run.run_id}${from}: ${run.chunks_queued} chunks on ${_gList(run.browsers).join(', ')}`;
     const notes = [];                                // textContent: the repo name comes from a folder name
     if (run.dirty) notes.push(`⚠ ${run.repo} has uncommitted changes. They are not included — the run uses the committed state (${String(run.sha).slice(0, 7)}).`);
     if (run.warning) notes.push(`⚠ ${run.warning}`);

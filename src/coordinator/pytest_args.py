@@ -4,21 +4,18 @@ A run carries them as a list of {"flag", "style", "value"}; the runner turns eac
 the "--" that precedes the test ids:  separate -> [flag, value]   joined -> [flag=value]   switch -> [flag].
 
 The same rules are applied in Amplify (src/amplify_server/grid_args.py), here and on the pod (src/runner/pytest_args.py); keep the
-three identical. Flags the runner sets itself, or that would change what it collects, are reserved.
+three identical. Admin-selected values are placed after runner defaults.
 """
 import re
 from typing import List, Optional
 
 from pydantic import BaseModel, model_validator
 
-MAX_ARGS = 20
+MAX_ARGS = 100
 MAX_VALUE = 200
 STYLES = ("separate", "joined", "switch")
 FLAG = re.compile(r"^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]{0,63})$")
-RESERVED = frozenset({
-    "-p", "-n", "--numprocesses", "--maxprocesses", "--dist", "--alluredir", "-o", "--override-ini", "--headed",
-    "--basetemp", "--rootdir", "--confcutdir", "--pyargs", "-h", "--help", "-V", "--version",
-})
+RESERVED = frozenset()
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -26,8 +23,6 @@ def check(flag: str, style: str, value: Optional[str]) -> Optional[str]:
     """None when (flag, style, value) is an acceptable argument, else why not."""
     if not isinstance(flag, str) or not FLAG.match(flag):
         return f"{flag!r} is not a pytest option name (like -m or --env)"
-    if flag in RESERVED:
-        return f"{flag} is set by the Grid runner itself and cannot be configured"
     if style not in STYLES:
         return f"style must be one of {', '.join(STYLES)}"
     if style == "switch":

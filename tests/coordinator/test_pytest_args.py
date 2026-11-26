@@ -9,7 +9,7 @@ from pod_scope_helpers import FULL_TOKEN, POD_TOKEN, call
 
 
 def run_request(**kw):
-    return schemas.RunRequest(tests=["tests/test_a.py"], environment="qa", **kw)
+    return schemas.RunRequest(tests=["tests/test_a.py"], **kw)
 
 
 @pytest.mark.parametrize("arg", [
@@ -30,11 +30,6 @@ def test_acceptable_arguments(arg):
     ({"flag": "-mfoo", "value": "x"}, "not a pytest option"),
     ({"flag": "--env=qa", "value": "x"}, "not a pytest option"),
     ({"flag": "--e v", "value": "x"}, "not a pytest option"),
-    ({"flag": "-p", "value": "no:gridtest.results_plugin"}, "set by the Grid runner"),
-    ({"flag": "--alluredir", "value": "/tmp/x"}, "set by the Grid runner"),
-    ({"flag": "-o", "value": "cache_dir=/app"}, "set by the Grid runner"),
-    ({"flag": "-n", "value": "64"}, "set by the Grid runner"),
-    ({"flag": "--headed", "style": "switch"}, "set by the Grid runner"),
     ({"flag": "--env", "style": "weird", "value": "x"}, "style must be"),
     ({"flag": "--lf", "style": "switch", "value": "tests/other.py"}, "takes no value"),
     ({"flag": "-m", "style": "joined", "value": "smoke"}, "short option"),
@@ -47,6 +42,30 @@ def test_acceptable_arguments(arg):
 def test_unacceptable_arguments_are_refused(arg, why):
     with pytest.raises(ValidationError, match=why):
         run_request(pytest_args=[arg])
+
+
+@pytest.mark.parametrize("flag,value,style", [
+    ("--alluredir", "/tmp/results", "separate"),
+    ("--basetemp", "/tmp/base", "separate"),
+    ("--confcutdir", "tests", "separate"),
+    ("--dist", "loadscope", "separate"),
+    ("--maxprocesses", "2", "separate"),
+    ("--numprocesses", "2", "separate"),
+    ("--override-ini", "addopts=", "separate"),
+    ("--rootdir", "tests", "separate"),
+    ("-n", "2", "separate"),
+    ("-o", "xfail_strict=True", "separate"),
+    ("-p", "no:cacheprovider", "separate"),
+    ("--headed", None, "switch"),
+    ("--pyargs", None, "switch"),
+    ("-h", None, "switch"),
+    ("--help", None, "switch"),
+    ("-V", None, "switch"),
+    ("--version", None, "switch"),
+])
+def test_runner_options_are_accepted_at_the_coordinator(flag, value, style):
+    arg = {"flag": flag, "style": style, "value": value}
+    assert run_request(pytest_args=[arg]).pytest_args[0].model_dump() == arg
 
 
 def test_an_option_may_be_given_once_and_the_list_is_bounded():
@@ -98,7 +117,7 @@ def test_every_chunk_carries_the_runs_arguments(grid):
 
 
 def test_a_bad_argument_is_a_422_and_creates_nothing(grid):
-    status, _ = create(grid, [{"flag": "-p", "value": "evil"}])
+    status, _ = create(grid, [{"flag": "--bad option", "value": "evil"}])
 
     assert status == 422
     assert call(grid.app, "GET", "/api/runs", token=FULL_TOKEN)[1] == {"runs": []}

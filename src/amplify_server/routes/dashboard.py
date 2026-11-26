@@ -28,7 +28,7 @@ from amplify_server.routes.history import (
     parse_allure_results_full, parse_allure_history_trend,
 )
 from amplify_server.user_config_reader import UserConfigReader
-from amplify_server.auth_utils import require_auth
+from amplify_server.auth_utils import require_admin, require_auth
 from amplify_server.report_resolver import ReportResolver
 from amplify_server.request_body import json_object
 
@@ -213,7 +213,8 @@ def dashboard_overview():
         grid_list, grid_status = grid_data.list_runs()
     return jsonify(consolidated.build_overview(
         grid_list=grid_list, fetch_grid_details=grid_data.fetch_details,
-        local_records=load_history(user_id=g.user.id), filters=filters, grid_status=grid_status))
+        local_records=load_history(user_id=g.user.id), filters=filters, grid_status=grid_status,
+        can_delete_runs=g.user.is_admin))
 
 
 @bp.route("/api/dashboard/run/<source>/<run_id>")
@@ -235,6 +236,32 @@ def dashboard_run(source, run_id):
             return jsonify({"error": "Run not found"}), 404
         run = consolidated.normalize_local_record(record)
     return jsonify(consolidated.build_run_detail(run, filters))
+
+
+@bp.route("/api/dashboard/run/<source>/<run_id>", methods=["DELETE"])
+@require_admin
+def dashboard_delete_run(source, run_id):
+    """Permanently remove one run and its server-side data."""
+    if source not in (consolidated.GRID, consolidated.LOCAL) or not _RUN_ID.fullmatch(run_id):
+        return jsonify({"error": "Unknown run"}), 404
+    if source == consolidated.GRID:
+        from amplify_server.routes.grid import coordinator_request
+        payload, status = coordinator_request("DELETE", f"/api/runs/{run_id}")
+        if status == 200:
+            grid_data.clear_cache()
+            grid_reports.delete_cached(run_id)
+        return jsonify(payload), status
+
+    records = load_history(user_id=g.user.id)
+    records = records if isinstance(records, list) else []
+    remaining = [
+        record for record in records
+        if not isinstance(record, dict) or consolidated.local_run_id(record) != run_id
+    ]
+    if len(remaining) == len(records):
+        return jsonify({"error": "Run not found"}), 404
+    save_history(remaining, user_id=g.user.id)
+    return jsonify({"ok": True, "source": source, "run_id": run_id})
 
 
 def _grid_report_link(run_id):

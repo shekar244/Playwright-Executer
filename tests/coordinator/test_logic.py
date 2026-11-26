@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from coordinator.db import _utcnow
 from coordinator import schemas
-from coordinator.schemas import RunRequest, TestChunk, validate_browser, validate_environment
+from coordinator.schemas import RunRequest, TestChunk, validate_browser
 from coordinator.services import count_outcomes, grid_state
 
 
@@ -50,13 +50,12 @@ def test_run_request_code_reference_is_both_or_neither():
             RunRequest(tests=["t.py"], **bad)
 
 
-def test_browser_and_environment_validation():
+def test_browser_validation_has_no_environment_dependency():
     assert validate_browser("Firefox") == "firefox"
-    assert validate_environment("QA") == "qa"
-    for fn, bad in ((validate_browser, "ie"), (validate_environment, "staging")):
-        with pytest.raises(HTTPException) as exc:
-            fn(bad)
-        assert exc.value.status_code == 422
+    with pytest.raises(HTTPException) as exc:
+        validate_browser("ie")
+    assert exc.value.status_code == 422
+    assert not hasattr(RunRequest(tests=["tests/a.py"]), "environment")
 
 
 def test_count_outcomes_from_per_test_results():

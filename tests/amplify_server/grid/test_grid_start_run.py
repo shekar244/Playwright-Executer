@@ -16,7 +16,7 @@ from werkzeug.serving import make_server
 from amplify_server import grid_snapshot as gs
 
 TOKEN = "s3cret-token-value"
-SELECTION = {"tests": ["tests/test_a.py"], "browsers": ["chromium"], "environment": "qa", "chunk_size": 2}
+SELECTION = {"tests": ["tests/test_a.py"], "browsers": ["chromium"], "chunk_size": 2}
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def coordinator():
         state.config_calls += 1
         if state.config_status != 200:
             return jsonify({"detail": "config is down"}), state.config_status
-        body = {"environments": ["qa"], "browsers": ["chromium"], "default_chunk_size": 3}
+        body = {"browsers": ["chromium"], "default_chunk_size": 3}
         if state.features is not None:
             body["features"] = state.features
         return jsonify(body)
@@ -72,7 +72,7 @@ def coordinator():
         if state.run_status:
             return jsonify({"detail": "Unsupported browser"}), state.run_status
         state.runs.append(request.get_json())
-        answer = {"run_id": "run-1", "chunks_queued": 2, "browsers": ["chromium"], "environment": "qa"}
+        answer = {"run_id": "run-1", "chunks_queued": 2, "browsers": ["chromium"]}
         if state.echo:                                   # a current coordinator echoes repo / sha (null when absent)
             answer["repo"] = state.runs[-1].get("repo")
             answer["sha"] = state.echo_sha or state.runs[-1].get("sha")
@@ -150,7 +150,7 @@ def test_a_run_from_a_repo_carries_repo_and_sha_and_says_where_the_code_went(adm
     sha = git(repo, "rev-parse", "HEAD")
     r = start(admin, repo)
     assert r.status_code == 200
-    assert r.get_json() == {"run_id": "run-1", "chunks_queued": 2, "browsers": ["chromium"], "environment": "qa",
+    assert r.get_json() == {"run_id": "run-1", "chunks_queued": 2, "browsers": ["chromium"],
                             "repo": "tests-repo", "sha": sha, "dirty": False, "code_source": "coordinator"}
     assert coordinator.runs == [{**SELECTION, "requested_by": "boss", "repo": "tests-repo", "sha": sha}]
     assert tar_tree(coordinator.store[("tests-repo", sha)]) == {k: v.encode() for k, v in FILES.items()}
@@ -214,7 +214,7 @@ def test_with_a_shared_volume_the_snapshot_is_unpacked_there_and_nothing_is_uplo
 def test_without_repo_path_nothing_changes(admin, wired, coordinator):
     r = start(admin)
     assert r.status_code == 200 and r.get_json() == {"run_id": "run-1", "chunks_queued": 2, "browsers": ["chromium"],
-                                                     "environment": "qa", "repo": None, "sha": None}
+                                                     "repo": None, "sha": None}
     assert coordinator.runs == [{**SELECTION, "requested_by": "boss"}] and coordinator.calls == []
     assert coordinator.config_calls == 0                                   # nothing to check when no code is delivered
 
@@ -396,7 +396,6 @@ WRONG_TYPES = [
     ({"chunk_size": "abc"}, "chunk_size"), ({"chunk_size": "2"}, "chunk_size"), ({"chunk_size": 0}, "chunk_size"),
     ({"chunk_size": 11}, "chunk_size"), ({"chunk_size": -1}, "chunk_size"), ({"chunk_size": 2.5}, "chunk_size"),
     ({"chunk_size": True}, "chunk_size"), ({"chunk_size": [3]}, "chunk_size"), ({"chunk_size": {}}, "chunk_size"),
-    ({"environment": 5}, "environment must be text"), ({"environment": ["qa"]}, "environment must be text"),
     ({"browsers": "chromium"}, "browsers must be a list"), ({"browsers": [5]}, "browsers must be a list"),
     ({"browsers": {"a": 1}}, "browsers must be a list"), ({"browsers": 7}, "browsers must be a list"),
     ({"repo_path": 5}, "repo_path"), ({"repo_path": ["/x"]}, "repo_path")]
@@ -410,8 +409,8 @@ def test_wrong_field_types_are_a_json_400_naming_the_field(admin, wired, coordin
 
 
 def test_valid_optional_fields_are_accepted(admin, wired, coordinator):
-    for change in ({"chunk_size": None}, {"chunk_size": 1}, {"chunk_size": 10}, {"environment": None}, {"browsers": None},
-                   {"browsers": []}, {"environment": "  "}):
+    for change in ({"chunk_size": None}, {"chunk_size": 1}, {"chunk_size": 10}, {"browsers": None},
+                   {"browsers": []}):
         assert admin.post("/api/grid/runs", json={**SELECTION, **change}).status_code == 200, change
 
 

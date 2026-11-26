@@ -247,6 +247,18 @@ class ArtifactStore:
                 os.utime(path)
         return self.list_allure(run_id)
 
+    def delete_run(self, run_id: str) -> Dict[str, bool]:
+        """Delete raw results and cached reports owned by one run."""
+        removed = {}
+        for kind, path in (
+            ("allure", self.settings.allure_dir / safe_name(run_id)),
+            ("reports", self.settings.report_dir / safe_name(run_id)),
+        ):
+            removed[kind] = path.is_dir() and not path.is_symlink()
+            if removed[kind]:
+                shutil.rmtree(path)
+        return removed
+
     async def put_allure(self, run_id: Optional[str], chunk_id: str, chunks: AsyncIterator[bytes],
                          content_length: Optional[str]) -> int:
         """Store a chunk's allure-results archive (overwriting a retry). Returns the byte count."""

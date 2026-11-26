@@ -29,19 +29,13 @@ def browser_settings(env=os.environ) -> tuple[tuple[str, ...], str]:
 
 
 SUPPORTED_BROWSERS, DEFAULT_BROWSER = browser_settings()
-SUPPORTED_ENVIRONMENTS = [
-    e.strip().lower()
-    for e in os.getenv("SUPPORTED_ENVIRONMENTS", "dev,qa,perf,prod").split(",")
-    if e.strip()
-]
-DEFAULT_ENVIRONMENT = os.getenv("DEFAULT_ENVIRONMENT", SUPPORTED_ENVIRONMENTS[0]).lower()
 DEFAULT_CHUNK_SIZE = 3
 # Capabilities clients can probe in GET /api/config before relying on them (Amplify checks this
 # before packaging a repo): runs carry repo/sha and PUT/GET /api/code stores snapshots; runners
 # upload Allure results and GET /api/runs/{id}/report builds the report; "lease-tokens": a lease
 # with ?lease_tokens=1 returns a per-chunk lease_token (X-Lease-Token); "pod-token": the
 # coordinator understands POD_API_TOKEN.
-FEATURES = ["code-delivery", "allure-reports", "lease-tokens", "pod-token", "live-view", "pytest-args"]
+FEATURES = ["code-delivery", "allure-reports", "lease-tokens", "pod-token", "live-view", "pytest-args", "delete-runs"]
 
 # A busy/idle runner that has not heartbeated for this long is reported as "lost".
 RUNNER_STALE_SECONDS = int(os.getenv("RUNNER_STALE_SECONDS", "60"))

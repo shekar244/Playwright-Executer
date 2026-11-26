@@ -10,14 +10,11 @@ from __future__ import annotations
 
 import re
 
-MAX_ARGS = 20
+MAX_ARGS = 100
 MAX_VALUE = 200
 STYLES = ("separate", "joined", "switch")
 FLAG = re.compile(r"^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]{0,63})$")
-RESERVED = frozenset({
-    "-p", "-n", "--numprocesses", "--maxprocesses", "--dist", "--alluredir", "-o", "--override-ini", "--headed",
-    "--basetemp", "--rootdir", "--confcutdir", "--pyargs", "-h", "--help", "-V", "--version",
-})
+RESERVED = frozenset()
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -29,8 +26,6 @@ def check(flag, style, value) -> str | None:
     """None when (flag, style, value) is an acceptable argument, else why not."""
     if not isinstance(flag, str) or not FLAG.match(flag):
         return f"{flag!r} is not a pytest option name"
-    if flag in RESERVED:
-        return f"{flag} is set by the Grid runner itself"
     if style not in STYLES:
         return f"style must be one of {', '.join(STYLES)}"
     if style == "switch":

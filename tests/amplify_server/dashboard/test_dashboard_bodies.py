@@ -2,11 +2,20 @@
 and a corrupt run-history file cannot make the local branch fail."""
 import importlib
 import time
+from pathlib import Path
 
 import pytest
 from flask import Flask
 
 from amplify_server.routes.history import save_history
+
+
+def test_the_dashboard_starts_with_a_compact_expandable_pod_view():
+    body = (Path(__file__).resolve().parents[3] / "src/amplify_server/templates/partials/dashboard.html").read_text()
+    assert 'id="dashPodToggle" data-dash-pods-toggle' in body
+    assert 'aria-expanded="false" aria-controls="dashPodView"' in body
+    assert 'id="dashPodView" hidden' in body
+    assert "Clear local history" not in body
 
 
 @pytest.fixture

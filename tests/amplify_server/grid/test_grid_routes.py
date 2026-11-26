@@ -76,15 +76,15 @@ def test_start_run_forwards_selection_and_user(client, monkeypatch):
     resp = client.post("/api/grid/runs", json={
         "tests": [" tests/a.py ", ""], "environment": "qa", "browsers": ["edge", "firefox"], "chunk_size": 2})
     assert resp.get_json() == {"run_id": "run-1"}
-    assert sent["body"] == {"tests": ["tests/a.py"], "environment": "qa",
-                            "browsers": ["edge", "firefox"], "chunk_size": 2, "requested_by": "shekar"}
+    assert sent["body"] == {"tests": ["tests/a.py"], "browsers": ["edge", "firefox"],
+                            "chunk_size": 2, "requested_by": "shekar"}
 
 
 def test_start_run_requires_tests(client):
     assert client.post("/api/grid/runs", json={"tests": ["  "]}).status_code == 400
 
 
-def test_admin_environment_configuration_is_used_by_grid_config_and_run_selection(client, monkeypatch):
+def test_grid_config_does_not_expose_coordinator_environment_configuration(client, monkeypatch):
     from amplify_server.server_secrets import save_server_config
     save_server_config({"grid": {
         "coordinator_url": "http://coordinator:8000",
@@ -100,8 +100,7 @@ def test_admin_environment_configuration_is_used_by_grid_config_and_run_selectio
 
     monkeypatch.setattr(grid.urllib.request, "urlopen", fake_urlopen)
     config = client.get("/api/grid/config").get_json()
-    assert config["environments"] == ["qa", "prod"]
-    assert config["default_environment"] == "prod"
+    assert "environments" not in config and "default_environment" not in config
 
     sent = {}
     def fake_start(req, timeout):
@@ -110,10 +109,7 @@ def test_admin_environment_configuration_is_used_by_grid_config_and_run_selectio
     monkeypatch.setattr(grid.urllib.request, "urlopen", fake_start)
     response = client.post("/api/grid/runs", json={"tests": ["tests/a.py"], "environment": "PROD"})
     assert response.status_code == 200
-    assert sent["body"]["environment"] == "prod"
-
-    bad = client.post("/api/grid/runs", json={"tests": ["tests/a.py"], "environment": "staging"})
-    assert bad.status_code == 400
+    assert "environment" not in sent["body"]
 
 
 @pytest.mark.parametrize("path", ["/api/grid/runs/..%2Fconfig", "/api/grid/chunks/a%20b"])

@@ -16,7 +16,8 @@ from amplify_server import grid_args
 from amplify_server.routes import grid
 
 ROOT = Path(__file__).resolve().parents[3]
-ENV = {"flag": "--env", "label": "Environment", "kind": "environment", "style": "separate"}
+ENV = {"flag": "--env", "label": "Environment", "kind": "choice", "style": "separate",
+       "values": ["qa3", "int", "prod"], "default": "qa3", "required": False}
 MARKS = {"flag": "-m", "label": "Markers", "kind": "choice", "style": "separate", "values": ["smoke", "regression"],
          "default": "smoke", "required": False}
 LF = {"flag": "--lf", "label": "Last failures", "kind": "switch", "style": "switch", "default": False}
@@ -30,14 +31,16 @@ def test_with_nothing_saved_there_are_no_extra_arguments(data_dir):
 
 def test_definitions_are_saved_in_canonical_form(data_dir):
     saved = grid_args.save_definitions([
-        {"flag": " --env ", "kind": "environment", "style": "joined", "label": " Env "},
+        {"flag": " --env ", "kind": "environment", "style": "joined", "label": " Env ",
+         "values": ["qa3", "int"], "default": "qa3"},
         {"flag": "-m", "kind": "choice", "values": [" smoke ", "regression", "smoke"]},
         {"flag": "--lf", "kind": "switch", "default": True, "style": "joined"},
         {"flag": "-c", "kind": "choice", "values": ["config/pytest.ini"], "required": True},
     ])
 
     assert saved == [
-        {"flag": "--env", "label": "Env", "kind": "environment", "style": "joined"},
+        {"flag": "--env", "label": "Env", "kind": "choice", "style": "joined",
+         "values": ["qa3", "int"], "required": False, "default": "qa3"},
         {"flag": "-m", "label": "-m", "kind": "choice", "style": "separate", "values": ["smoke", "regression"],
          "required": False, "default": ""},
         {"flag": "--lf", "label": "--lf", "kind": "switch", "style": "switch", "default": True},
@@ -52,12 +55,20 @@ def test_saving_an_empty_list_means_no_extra_arguments(data_dir):
     assert grid_args.load_definitions() == []
 
 
+def test_an_old_environment_argument_migrates_to_a_normal_choice(data_dir):
+    from amplify_server import server_secrets as ss
+    ss.save_grid_config(environments=["qa3", "int"], default_environment="int")
+
+    saved = grid_args.save_definitions([
+        {"flag": "--env", "label": "Environment", "kind": "environment", "style": "separate"}
+    ])
+
+    assert saved == [dict(ENV, values=["qa3", "int"], default="int")]
+
+
 @pytest.mark.parametrize("items, why", [
     ([{"flag": "env", "kind": "environment"}], "not a pytest option"),
     ([{"flag": "--env value", "kind": "environment"}], "not a pytest option"),
-    ([{"flag": "-p", "kind": "choice", "values": ["no:cacheprovider"]}], "set by the Grid runner"),
-    ([{"flag": "--alluredir", "kind": "environment"}], "set by the Grid runner"),
-    ([{"flag": "-n", "kind": "choice", "values": ["8"]}], "set by the Grid runner"),
     ([{"flag": "-m", "kind": "choice", "style": "joined", "values": ["x"]}], "short option"),
     ([{"flag": "-m", "kind": "choice", "values": []}], "give 1 to"),
     ([{"flag": "-m", "kind": "choice", "values": ["--collect-only"]}], "cannot start with '-'"),
@@ -65,9 +76,8 @@ def test_saving_an_empty_list_means_no_extra_arguments(data_dir):
     ([{"flag": "-m", "kind": "choice", "values": ["a"], "default": "b"}], "default must be one of"),
     ([{"flag": "--lf", "kind": "switch", "default": "yes"}], r"on \(true\) or off"),
     ([{"flag": "--x", "kind": "bogus"}], "kind must be"),
-    ([ENV, dict(ENV, flag="--stage")], "Only one argument can take the run's environment"),
     ([MARKS, MARKS], "defined twice"),
-    ([dict(LF, flag=f"--o{i}") for i in range(21)], "At most 20"),
+    ([dict(LF, flag=f"--o{i}") for i in range(101)], "At most 100"),
     ("--env", "must be a list"),
     ([None], "must be an object"),
 ])
@@ -77,30 +87,73 @@ def test_bad_definitions_are_refused_and_nothing_is_saved(data_dir, items, why):
     assert grid_args.load_definitions() == []
 
 
+@pytest.mark.parametrize("flag", [
+    "--alluredir", "--basetemp", "--confcutdir", "--dist", "--maxprocesses", "--numprocesses",
+    "--override-ini", "--rootdir", "-n", "-o", "-p",
+])
+def test_runner_value_options_are_configurable(data_dir, flag):
+    saved = grid_args.save_definitions([
+        {"flag": flag, "label": flag, "kind": "choice", "values": ["configured"],
+         "default": "configured", "visible": False}
+    ])
+
+    assert saved[0]["flag"] == flag and saved[0]["visible"] is False
+    assert grid_args.resolve(saved, {flag: "ignored"}) == [
+        {"flag": flag, "style": "separate", "value": "configured"}
+    ]
+
+
+@pytest.mark.parametrize("flag", ["--headed", "--pyargs", "-h", "--help", "-V", "--version"])
+def test_runner_switch_options_are_configurable(data_dir, flag):
+    saved = grid_args.save_definitions([
+        {"flag": flag, "label": flag, "kind": "switch", "default": True, "visible": False}
+    ])
+
+    assert grid_args.resolve(saved, {}) == [{"flag": flag, "style": "switch", "value": None}]
+
+
+def test_admin_catalog_adds_all_runner_options_hidden_without_changing_new_runs(data_dir):
+    definitions = grid_args.admin_definitions()
+    flags = {d["flag"] for d in definitions}
+
+    assert flags == {d["flag"] for d in grid_args.RUNNER_ARGUMENTS}
+    assert all(d.get("visible", True) is False for d in definitions)
+    assert grid_args.resolve(definitions, {}) == []
+    assert grid_args.load_definitions() == []
+
+
+def test_saving_admin_arguments_preserves_custom_rows_and_restores_missing_runner_rows(data_dir):
+    saved = grid_args.save_admin_definitions([MARKS, dict(ENV, visible=True)])
+
+    assert next(d for d in saved if d["flag"] == "-m") == MARKS
+    assert next(d for d in saved if d["flag"] == "--env").get("visible", True) is True
+    assert {d["flag"] for d in saved} == {d["flag"] for d in grid_args.RUNNER_ARGUMENTS} | {"-m", "--env"}
+
+
 # ── a user's pick ─────────────────────────────────────────────────────────────
 
 DEFS = [ENV, MARKS, LF]
 
 
 def test_a_pick_becomes_the_runs_arguments():
-    assert grid_args.resolve(DEFS, {"-m": "regression", "--lf": True}, "qa3") == [
-        {"flag": "--env", "style": "separate", "value": "qa3"},
+    assert grid_args.resolve(DEFS, {"--env": "int", "-m": "regression", "--lf": True}) == [
+        {"flag": "--env", "style": "separate", "value": "int"},
         {"flag": "-m", "style": "separate", "value": "regression"},
         {"flag": "--lf", "style": "switch", "value": None},
     ]
 
 
 def test_defaults_apply_when_nothing_is_picked():
-    assert grid_args.resolve(DEFS, None, "int") == [{"flag": "--env", "style": "separate", "value": "int"},
-                                                   {"flag": "-m", "style": "separate", "value": "smoke"}]
+    assert grid_args.resolve(DEFS, None) == [{"flag": "--env", "style": "separate", "value": "qa3"},
+                                            {"flag": "-m", "style": "separate", "value": "smoke"}]
 
 
 def test_not_passed_and_switched_off_leave_the_option_out():
-    assert grid_args.resolve(DEFS, {"-m": "", "--lf": False}, None) == []
+    assert grid_args.resolve(DEFS, {"--env": "", "-m": "", "--lf": False}) == []
 
 
 def test_the_words_the_runner_builds():
-    args = grid_args.resolve([dict(ENV, style="joined"), MARKS, LF], {"--lf": True}, "qa3")
+    args = grid_args.resolve([dict(ENV, style="joined"), MARKS, LF], {"--lf": True})
     assert grid_args.words(args) == ["--env=qa3", "-m", "smoke", "--lf"]
 
 
@@ -112,13 +165,13 @@ def test_the_words_the_runner_builds():
 ])
 def test_a_pick_outside_what_the_admin_allowed_is_refused(selection, why):
     with pytest.raises(ValueError, match=why):
-        grid_args.resolve(DEFS, selection, "qa3")
+        grid_args.resolve(DEFS, selection)
 
 
 def test_a_required_choice_must_be_made():
     with pytest.raises(ValueError, match="Choose a value for Config"):
         grid_args.resolve([{"flag": "-c", "label": "Config", "kind": "choice", "style": "separate",
-                            "values": ["a.ini"], "required": True, "default": ""}], {"-c": ""}, "qa")
+                            "values": ["a.ini"], "required": True, "default": ""}], {"-c": ""})
 
 
 # ── the endpoints ─────────────────────────────────────────────────────────────
@@ -138,9 +191,10 @@ class Coordinator:
     def __call__(self, method, path, params=None, body=None, timeout=None):
         self.calls.append((method, path, body))
         if path == "/api/config":
-            return {"features": self.features, "environments": ["qa3", "int"]}, 200
+            return {"features": self.features, "browsers": ["chromium"]}, 200
         if method == "POST" and path == "/api/runs":
-            return {"run_id": "run-1", "chunks_queued": 1, **{k: body.get(k) for k in ("environment", "pytest_args")}}, 200
+            return {"run_id": "run-1", "chunks_queued": 1, "browsers": ["chromium"],
+                    **{k: body.get(k) for k in ("pytest_args",)}}, 200
         return {"error": "unexpected"}, 500
 
 
@@ -156,17 +210,52 @@ def test_only_admins_can_change_the_arguments(admin, user):
     assert user.get("/api/admin/grid/pytest-args").status_code == 403
 
 
+def test_the_admin_panel_preloads_runner_options_as_hidden(admin, user):
+    arguments = admin.get("/api/admin/grid/pytest-args").get_json()["arguments"]
+
+    assert {a["flag"] for a in arguments} == {d["flag"] for d in grid_args.RUNNER_ARGUMENTS}
+    assert all(a.get("visible", True) is False for a in arguments)
+    assert user.get("/api/grid/pytest-args").get_json() == {"arguments": []}
+
+
 def test_an_admin_saves_them_and_users_see_them(admin, user):
     resp = admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV, MARKS]})
 
-    assert resp.status_code == 200 and resp.get_json()["arguments"] == [ENV, MARKS]
-    assert "-p" in resp.get_json()["reserved"]
+    assert resp.status_code == 200
+    assert next(a for a in resp.get_json()["arguments"] if a["flag"] == "--env") == ENV
+    assert next(a for a in resp.get_json()["arguments"] if a["flag"] == "-m") == MARKS
+    assert resp.get_json()["reserved"] == []
     assert user.get("/api/grid/pytest-args").get_json() == {"arguments": [ENV, MARKS]}
     log = admin.get("/api/admin/activity").get_json()
     assert any(a["action"] == "admin_update_grid_pytest_args" and "--env, -m" in a["detail"] for a in log)
 
 
-@pytest.mark.parametrize("body", [{"arguments": [{"flag": "-p", "kind": "switch"}]}, {"arguments": "x"}, ["x"]])
+def test_hidden_arguments_use_their_defaults_without_appearing_in_new_run(admin, user, coordinator):
+    hidden = dict(MARKS, default="regression", visible=False)
+    admin.post("/api/admin/grid/pytest-args", json={"arguments": [hidden, LF]})
+
+    visible = user.get("/api/grid/pytest-args").get_json()["arguments"]
+    assert [a["flag"] for a in visible] == ["--lf"]
+
+    start(user, pytest_args={"-m": "smoke"})
+
+    sent = next(body for method, path, body in coordinator.calls if path == "/api/runs")
+    assert sent["pytest_args"] == [{"flag": "-m", "style": "separate", "value": "regression"}]
+
+
+def test_a_hidden_environment_option_is_just_a_hidden_pytest_choice(admin, user, coordinator):
+    hidden = dict(ENV, default="prod", visible=False)
+    admin.post("/api/admin/grid/pytest-args", json={"arguments": [hidden]})
+
+    assert user.get("/api/grid/pytest-args").get_json() == {"arguments": []}
+    start(user)
+    sent = next(body for method, path, body in coordinator.calls if path == "/api/runs")
+    assert "environment" not in sent
+    assert sent["pytest_args"] == [{"flag": "--env", "style": "separate", "value": "prod"}]
+
+
+@pytest.mark.parametrize("body", [{"arguments": [{"flag": "--bad option", "kind": "switch"}]},
+                                  {"arguments": "x"}, ["x"]])
 def test_bad_admin_input_is_a_400(admin, body):
     resp = admin.post("/api/admin/grid/pytest-args", json=body)
 
@@ -174,8 +263,7 @@ def test_bad_admin_input_is_a_400(admin, body):
 
 
 def start(client, **extra):
-    return client.post("/api/grid/runs", json={"tests": ["tests/test_a.py"], "environment": "qa3",
-                                               "browsers": ["chromium"], **extra})
+    return client.post("/api/grid/runs", json={"tests": ["tests/test_a.py"], "browsers": ["chromium"], **extra})
 
 
 def test_a_run_carries_the_picked_arguments_to_the_coordinator(admin, user, coordinator):
@@ -190,7 +278,7 @@ def test_a_run_carries_the_picked_arguments_to_the_coordinator(admin, user, coor
                                    {"flag": "--lf", "style": "switch", "value": None}]
 
 
-def test_the_environment_argument_takes_the_runs_environment(admin, user, coordinator):
+def test_environment_is_passed_only_as_an_admin_configured_pytest_option(admin, user, coordinator):
     admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV]})
 
     start(user)
@@ -247,53 +335,20 @@ def test_amplify_the_coordinator_and_the_runner_apply_the_same_rules():
     assert _constants(ROOT / "src" / "runner" / "pytest_args.py") == amplify_rules
 
 
-# ── the environment argument carries the environments (Admin → Grid no longer has its own list) ──
-
-ENV_VALUES = {"flag": "--env", "label": "Environment", "kind": "environment", "style": "separate",
-              "values": ["qa3", "int", "prod"], "default": "int"}
-
-
-def test_the_environment_argument_keeps_its_values_and_default(data_dir):
-    saved = grid_args.save_definitions([dict(ENV_VALUES, values=[" QA3 ", "int", "prod", "int"], default="INT")])
-
-    assert saved == [ENV_VALUES]
-    assert grid_args.run_environments(saved) == {"environments": ["qa3", "int", "prod"], "default_environment": "int"}
-
-
-@pytest.mark.parametrize("item, why", [
-    (dict(ENV_VALUES, values=["qa 3"]), "environment names"),
-    (dict(ENV_VALUES, values=["qa;rm"]), "environment names"),
-    (dict(ENV_VALUES, default="stage"), "default environment must be one of"),
-])
-def test_bad_environments_are_refused(data_dir, item, why):
-    with pytest.raises(ValueError, match=why):
-        grid_args.save_definitions([item])
-
-
-def test_without_values_the_grid_environments_saved_earlier_still_apply(data_dir):
-    from amplify_server import server_secrets as ss
-    ss.save_grid_config(environments=["qa3", "int"], default_environment="qa3")
-
-    assert grid_args.run_environments([ENV]) == {"environments": ["qa3", "int"], "default_environment": "qa3"}
-    assert grid_args.run_environments([dict(ENV_VALUES)])["environments"] == ["qa3", "int", "prod"]   # the argument wins
-
-
-def test_the_grid_tab_offers_the_arguments_environments(admin, user, monkeypatch):
+def test_environment_is_not_offered_as_coordinator_configuration(admin, user, monkeypatch):
     monkeypatch.setattr(grid, "coordinator_request",
                         lambda m, p, *a, **k: ({"environments": ["dev", "qa"], "default_environment": "qa", "features": []}, 200))
-    admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV_VALUES]})
+    admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV]})
 
     cfg = user.get("/api/grid/config").get_json()
 
-    assert cfg["environments"] == ["qa3", "int", "prod"] and cfg["default_environment"] == "int"
+    assert "environments" not in cfg and "default_environment" not in cfg
 
 
-def test_a_run_must_use_one_of_the_arguments_environments_and_defaults_to_its_default(admin, user, coordinator):
-    admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV_VALUES]})
+def test_the_coordinator_receives_no_environment_field(admin, user, coordinator):
+    admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV]})
 
-    bad = user.post("/api/grid/runs", json={"tests": ["tests/test_a.py"], "environment": "dev"})
-    assert bad.status_code == 400 and "Unsupported environment 'dev'" in bad.get_json()["error"]
-
-    assert user.post("/api/grid/runs", json={"tests": ["tests/test_a.py"]}).status_code == 200
+    assert start(user, environment="dev", pytest_args={"--env": "int"}).status_code == 200
     sent = next(body for method, path, body in coordinator.calls if path == "/api/runs")
-    assert sent["environment"] == "int" and sent["pytest_args"] == [{"flag": "--env", "style": "separate", "value": "int"}]
+    assert "environment" not in sent
+    assert sent["pytest_args"] == [{"flag": "--env", "style": "separate", "value": "int"}]

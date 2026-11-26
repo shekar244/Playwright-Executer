@@ -23,7 +23,6 @@ def touch_runner(
     browser: Optional[str] = None,
     chunk_id: Optional[str] = None,
     run_id: Optional[str] = None,
-    environment: Optional[str] = None,
 ) -> None:
     now = _utcnow()
     runner = db.get(RunnerRecord, runner_id)
@@ -34,7 +33,6 @@ def touch_runner(
     runner.status = status
     runner.current_chunk = chunk_id
     runner.run_id = run_id
-    runner.environment = environment
     runner.last_seen = now
     if status == "exited":                       # the pod is gone: so is its live view
         runner.view_host = runner.view_secret = None
@@ -96,7 +94,6 @@ def summarize_runs(db: Session, runs: List[TestRunRecord]) -> List[Dict[str, Any
         out.append(
             {
                 "run_id": run.run_id,
-                "environment": run.environment,
                 "browsers": run.browsers,
                 "tests": run.tests,
                 "total_tests": len(run.tests) * len(run.browsers),

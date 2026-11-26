@@ -127,7 +127,7 @@ def test_lease_without_the_parameter_creates_no_token_and_the_response_is_unchan
     leased = coordinator.lease_chunk(runner_id="w1", browser="chrome", db=db)
     assert db.calls[0][1]["lease_token"] is None
     assert "lease_token" not in leased
-    assert set(leased) == {"chunk_id", "tests", "run_id", "environment", "browser", "repo", "sha", "pytest_args"}
+    assert set(leased) == {"chunk_id", "tests", "run_id", "browser", "repo", "sha", "pytest_args"}
     assert leased["pytest_args"] == []                       # a run without extra arguments
 
 
@@ -335,7 +335,7 @@ def test_the_walk_can_see_the_token_when_it_is_there(coordinator):
 
 def test_chunk_and_run_serialisation_lists_exactly_the_known_fields(populated):
     _, chunk_json = call(populated.app, "GET", "/api/chunks/c-done", token=FULL_TOKEN)
-    assert set(chunk_json) == {"chunk_id", "run_id", "browser", "environment", "status", "tests",
+    assert set(chunk_json) == {"chunk_id", "run_id", "browser", "status", "tests",
                                "assigned_runner", "results"}
     _, run_json = call(populated.app, "GET", f"/api/runs/{RUN}", token=FULL_TOKEN)
     assert all("lease_token" not in c for c in run_json["chunk_details"]) and len(run_json["chunk_details"]) == 3

@@ -13,8 +13,7 @@ from sqlalchemy.orm import Session
 
 from . import artifacts, live_view
 from .config import (
-    DEFAULT_BROWSER, DEFAULT_CHUNK_SIZE, DEFAULT_ENVIRONMENT, FEATURES, REAPER_INTERVAL_SECONDS,
-    SUPPORTED_BROWSERS, SUPPORTED_ENVIRONMENTS,
+    DEFAULT_BROWSER, DEFAULT_CHUNK_SIZE, FEATURES, REAPER_INTERVAL_SECONDS, SUPPORTED_BROWSERS,
 )
 from .db import (
     SessionLocal, TestChunkRecord, TestRunRecord, RunnerRecord, _utcnow, get_db, init_db,
@@ -22,7 +21,7 @@ from .db import (
 from .leasing import lease_next_chunk, release_chunk_row, require_lease_token
 from .schemas import (
     RunRequest, TestChunk, TestResultSubmission, require_full_token,
-    require_token as require_pod_or_full_token, validate_browser, validate_environment,
+    require_token as require_pod_or_full_token, validate_browser,
 )
 from .services import (
     _iso, _strip_logs, count_outcomes, grid_state, kube_list_pods, requeue_stale_chunks,
@@ -110,9 +109,7 @@ def get_config():
     """Choices the UI offers when starting a run."""
     return {
         "browsers": list(SUPPORTED_BROWSERS),
-        "environments": SUPPORTED_ENVIRONMENTS,
         "default_browser": DEFAULT_BROWSER,
-        "default_environment": DEFAULT_ENVIRONMENT,
         "default_chunk_size": DEFAULT_CHUNK_SIZE,
         "features": list(FEATURES),
     }
@@ -121,7 +118,6 @@ def get_config():
 @api.post("/queue/push")
 def push_tests(chunk: TestChunk, db: Session = Depends(get_db)):
     browser = validate_browser(chunk.browser)
-    environment = validate_environment(chunk.environment)
     if db.get(TestChunkRecord, chunk.chunk_id) is not None:
         raise HTTPException(status_code=409, detail="Chunk ID already exists")
 
@@ -130,18 +126,17 @@ def push_tests(chunk: TestChunk, db: Session = Depends(get_db)):
             chunk_id=chunk.chunk_id,
             status="pending",
             browser=browser,
-            environment=environment,
+            environment="",
             tests=chunk.tests,
         )
     )
     db.commit()
-    return {"status": "queued", "chunk_id": chunk.chunk_id, "browser": browser, "environment": environment}
+    return {"status": "queued", "chunk_id": chunk.chunk_id, "browser": browser}
 
 
 @api.post("/runs")
 def create_run(req: RunRequest, db: Session = Depends(get_db)):
     """Create a run: chunk the selected tests and queue them once per chosen browser."""
-    environment = validate_environment(req.environment)
     browsers = list(dict.fromkeys(validate_browser(b) for b in req.browsers))
     tests = list(dict.fromkeys(req.tests))
     pytest_args = [a.model_dump() for a in req.pytest_args] or None
@@ -149,7 +144,7 @@ def create_run(req: RunRequest, db: Session = Depends(get_db)):
     run_id = f"run-{_utcnow():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
     run = TestRunRecord(
         run_id=run_id,
-        environment=environment,
+        environment="",
         browsers=browsers,
         tests=tests,
         chunk_size=req.chunk_size,
@@ -168,7 +163,7 @@ def create_run(req: RunRequest, db: Session = Depends(get_db)):
                     run_id=run_id,
                     status="pending",
                     browser=browser,
-                    environment=environment,
+                    environment="",
                     tests=chunk_tests,
                     repo=req.repo,
                     sha=req.sha,
@@ -177,7 +172,7 @@ def create_run(req: RunRequest, db: Session = Depends(get_db)):
             )
     db.commit()
     return {"run_id": run_id, "chunks_queued": len(chunks) * len(browsers), "browsers": browsers,
-            "environment": environment, "total_tests": len(tests) * len(browsers),
+            "total_tests": len(tests) * len(browsers),
             "repo": req.repo, "sha": req.sha, "pytest_args": pytest_args or []}
 
 
@@ -240,6 +235,27 @@ def cancel_run(run_id: str, db: Session = Depends(get_db)):
     return {"cancelled_chunks": cancelled, **summarize_runs(db, [run])[0]}
 
 
+@api.delete("/runs/{run_id}")
+def delete_run(run_id: str, db: Session = Depends(get_db)):
+    """Permanently delete a run, its chunks and its report artifacts. Full token only."""
+    run = db.get(TestRunRecord, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    deleted_chunks = (
+        db.query(TestChunkRecord)
+        .filter(TestChunkRecord.run_id == run_id)
+        .delete(synchronize_session=False)
+    )
+    db.query(RunnerRecord).filter(RunnerRecord.run_id == run_id).update(
+        {"status": "idle", "run_id": None, "current_chunk": None, "last_seen": _utcnow()},
+        synchronize_session=False,
+    )
+    db.delete(run)
+    db.commit()
+    removed = store.delete_run(run_id)
+    return {"ok": True, "run_id": run_id, "deleted_chunks": deleted_chunks, "artifacts": removed}
+
+
 @api.get("/chunks/{chunk_id}")
 def get_chunk(chunk_id: str, db: Session = Depends(get_db)):
     """Full chunk record including pytest stdout/stderr."""
@@ -248,7 +264,7 @@ def get_chunk(chunk_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Chunk ID not found")
     return {
         "chunk_id": c.chunk_id, "run_id": c.run_id, "browser": c.browser,
-        "environment": c.environment, "status": c.status, "tests": c.tests,
+        "status": c.status, "tests": c.tests,
         "assigned_runner": c.assigned_runner, "results": c.results,
     }
 
@@ -266,14 +282,12 @@ def lease_chunk(runner_id: str, browser: str = DEFAULT_BROWSER, lease_tokens: bo
         db.commit()
         raise HTTPException(status_code=404, detail="No tests available in queue")
 
-    touch_runner(db, runner_id, "busy", browser=browser, chunk_id=row.chunk_id,
-                 run_id=row.run_id, environment=row.environment)
+    touch_runner(db, runner_id, "busy", browser=browser, chunk_id=row.chunk_id, run_id=row.run_id)
     db.commit()
     leased = {
         "chunk_id": row.chunk_id,
         "tests": row.tests,
         "run_id": row.run_id,
-        "environment": row.environment,
         "browser": row.browser,
         "repo": row.repo,
         "sha": row.sha,

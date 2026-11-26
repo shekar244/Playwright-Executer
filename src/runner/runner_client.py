@@ -451,16 +451,15 @@ def poll_and_execute():
                 data = resp.json()
                 chunk_id = data["chunk_id"]
                 tests = data["tests"]
-                environment = data.get("environment", "")
                 repo, sha = data.get("repo"), data.get("sha")  # null for runs that carry no code reference
                 code = f", code={_printable(repo)}@{_printable(sha, 7)}" if repo or sha else ""
                 token = leasing.accept(data.get("lease_token"), _log)  # None from an old coordinator
                 pytest_args = data.get("pytest_args") or None  # admin-configured options chosen for the run
 
-                print(f"[{RUNNER_ID}] Leased {chunk_id} (env={environment}{code}): {tests}")
+                print(f"[{RUNNER_ID}] Leased {chunk_id}{code}: {tests}")
                 in_flight.update(chunk_id=chunk_id, lease_token=token)
                 with tempfile.TemporaryDirectory(prefix="grid-allure-") as allure_dir:
-                    results = run_assigned_tests(tests, environment, repo, sha,
+                    results = run_assigned_tests(tests, "", repo, sha,
                                                  allure_dir if (repo or sha) else None, pytest_args)
                     accepted = submit_results(chunk_id, results, token)
                     in_flight.update(chunk_id=None, lease_token=None)

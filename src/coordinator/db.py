@@ -7,7 +7,7 @@ from sqlalchemy import JSON, Column, DateTime, Integer, String, create_engine, i
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-from .config import DATABASE_URL, DEFAULT_BROWSER, DEFAULT_ENVIRONMENT
+from .config import DATABASE_URL, DEFAULT_BROWSER
 
 log = logging.getLogger("coordinator")
 
@@ -43,7 +43,7 @@ class TestChunkRecord(Base):
     run_id = Column(String, nullable=True, index=True)
     status = Column(String, default="pending", index=True)  # pending, running, completed
     browser = Column(String, nullable=False, default=DEFAULT_BROWSER, index=True)
-    environment = Column(String, nullable=False, default=DEFAULT_ENVIRONMENT)
+    environment = Column(String, nullable=False, default="")
     tests = Column(JSON, nullable=False)
     assigned_runner = Column(String, nullable=True)
     results = Column(JSON, nullable=True)

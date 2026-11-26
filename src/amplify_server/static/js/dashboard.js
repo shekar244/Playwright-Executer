@@ -188,6 +188,7 @@ async function loadDashboard() {
   }
   if (seq !== _dash.seq) return;                      // a newer request is already on its way
   _dash.data = data;
+  _dash.canDeleteRuns = data.can_delete_runs === true;
 
   _chartTheme();
   _renderFilters(data.facets);
@@ -340,6 +341,15 @@ function _renderTrend(days) {
 
 // ── Pods ──────────────────────────────────────────────────────────────────────
 
+function dashTogglePods() {
+  const toggle = _dEl('dashPodToggle');
+  const view = _dEl('dashPodView');
+  const expanded = toggle.getAttribute('aria-expanded') === 'true';
+  toggle.setAttribute('aria-expanded', String(!expanded));
+  toggle.textContent = expanded ? '▶ Expand' : '▼ Collapse';
+  view.hidden = expanded;
+}
+
 function _renderPods(pods) {
   _dEl('dashPodCount').textContent = `${pods.length} pod${pods.length === 1 ? '' : 's'}`;
   _dEl('dashPodBody').innerHTML = pods.length ? pods.map(p => {
@@ -374,8 +384,10 @@ function _renderRuns(runs) {
       <td style="color:var(--green);">${_dEsc(t.passed)}</td><td style="color:${failed ? 'var(--red)' : 'inherit'};">${_dEsc(failed)}</td><td>${_dEsc(t.skipped)}</td>
       <td>${_dDur(r.duration_s)}</td>
       <td>${r.pods.length ? `<span title="${_dEsc(r.pods.join(', '))}">${_dEsc(r.pods.length)}</span>` : '—'}</td>
-      <td>${r.has_report ? `<button class="dlink" data-report-run="${_dEsc(r.id)}" data-report-source="${_dEsc(r.source)}"${busy ? ' disabled' : ''}>${busy ? 'Generating report…' : '📄 View'}</button>` : '—'}</td></tr>`;
-  }).join('') : `<tr><td colspan="11" style="text-align:center;color:var(--text-dim);padding:30px;">
+      <td>${r.has_report ? `<button class="dlink" data-report-run="${_dEsc(r.id)}" data-report-source="${_dEsc(r.source)}"${busy ? ' disabled' : ''}>${busy ? 'Generating report…' : '📄 View'}</button>` : '—'}</td>
+      ${_dash.canDeleteRuns ? `<td><button type="button" class="dlink dc-delete" data-delete-run="${_dEsc(r.id)}"
+        data-delete-source="${_dEsc(r.source)}">Delete</button></td>` : ''}</tr>`;
+  }).join('') : `<tr><td colspan="${_dash.canDeleteRuns ? 12 : 11}" style="text-align:center;color:var(--text-dim);padding:30px;">
       No runs match these filters.
       ${_dash.f.time !== 'all' ? '<button class="dlink" data-widen="1">Show all time</button>' : ''}</td></tr>`;
 }
@@ -386,6 +398,22 @@ function dashCloseDetail() {
   _dash.open = null;
   _dEl('dashDetail').style.display = 'none';
   document.querySelectorAll('#dashRunBody tr.dc-selected').forEach(tr => tr.classList.remove('dc-selected'));
+}
+
+async function dashDeleteRun(source, id, button) {
+  if (!confirm(`Permanently delete this ${source} run and its server data?`)) return;
+  button.disabled = true;
+  try {
+    const data = await _dFetch(`/api/dashboard/run/${encodeURIComponent(source)}/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (data.ok !== true) throw new Error(data.error || 'The run could not be deleted');
+    if (_dash.open?.source === source && _dash.open?.id === id) dashCloseDetail();
+    loadDashboard();
+  } catch (e) {
+    button.disabled = false;
+    _dashFlash(`Could not delete the run: ${e.message}`);
+  }
 }
 
 async function dashOpenRun(source, id, scroll = true) {
@@ -587,17 +615,6 @@ function dashCloseReport() {
   _dashModalClose('dashReportModal');
 }
 
-// ── Clear local history ───────────────────────────────────────────────────────
-
-async function clearHistory() {
-  if (!confirm('Clear your local run history? Grid runs are not affected. This cannot be undone.')) return;
-  await fetch('/api/report/history/clear', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: '' }),
-  });
-  dashCloseDetail();
-  loadDashboard();
-}
-
 // ── Wiring (event delegation: names and ids never go through inline JS strings) ─
 
 document.addEventListener('click', (e) => {
@@ -609,9 +626,12 @@ document.addEventListener('click', (e) => {
     _dash.f[k] = k === 'source' ? 'all' : '';
     _dashSave(); _dashSyncControls(); loadDashboard(); return;
   }
+  if (t.closest('[data-dash-pods-toggle]')) { dashTogglePods(); return; }
   if (t.closest('[data-widen]')) { _dash.f.time = 'all'; _dashSave(); _dashSyncControls(); loadDashboard(); return; }
   const pod = t.closest('[data-pod]');
   if (pod) { dashPickPod(pod.dataset.pod); return; }
+  const remove = t.closest('[data-delete-run]');
+  if (remove) { dashDeleteRun(remove.dataset.deleteSource, remove.dataset.deleteRun, remove); return; }
   const logs = t.closest('[data-logs]');
   if (logs) { dashShowLogs(logs.dataset.logs); return; }
   const report = t.closest('[data-report-run]');

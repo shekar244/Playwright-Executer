@@ -98,11 +98,6 @@ spec:
               name: playwright-db-credentials
               key: pod-api-token
               optional: true
-        # Environments a run may target; the Amplify UI offers exactly these.
-        - name: SUPPORTED_ENVIRONMENTS
-          value: "dev,qa,perf,prod,qa3,qa4,int"
-        - name: DEFAULT_ENVIRONMENT
-          value: "qa"
         # Code snapshots, raw Allure results and generated reports (all on the /data volume).
         # Values shown are the defaults; every one is optional.
         - name: CODE_DIR

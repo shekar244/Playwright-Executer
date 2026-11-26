@@ -2,23 +2,19 @@
 
 A definition says how one pytest option is formed and where its value comes from:
 
-    {"flag": "--env", "label": "Environment", "kind": "environment", "style": "separate",
-     "values": ["qa3", "int", "prod"], "default": "qa3"}
     {"flag": "-m", "label": "Markers", "kind": "choice", "style": "separate",
      "values": ["smoke", "regression"], "default": "smoke", "required": false}
     {"flag": "--lf", "label": "Only last failures", "kind": "switch", "default": false}
 
-  kind   environment — a dropdown of `values` (environment names); the choice is the run's environment (TEST_ENV on
-                       the pods, the Runs list) and this option's value. Without values: the Grid Environments an
-                       admin saved earlier (server_secrets.load_grid_environments), else the coordinator's list
-         choice      — one of `values` (a dropdown in the Grid tab); "" = not passed, unless `required`
+  kind   choice      — one of `values` (a dropdown in the Grid tab); "" = not passed, unless `required`
          switch      — the bare flag, on or off (a checkbox)
+  visible            — false keeps the saved default fixed and hides the argument from New run
   style  separate → `--env qa3`   joined → `--env=qa3`   (switches are always just the flag)
 
 A run sends the coordinator [{"flag", "style", "value"}]; the runner puts the words before the "--" that precedes the
 test ids. The rules below are the same in coordinator/pytest_args.py and runner/pytest_args.py: keep them identical.
-Stored under "grid_pytest_args" in server_config.json; with nothing saved, runs pass no extra arguments (the
-environment still reaches the pods as TEST_ENV). The options must exist in the test repo, or pytest stops at start-up.
+Stored under "grid_pytest_args" in server_config.json; with nothing saved, runs pass no extra arguments. The options
+must exist in the test repo, or pytest stops at start-up. Environment names have no special meaning here.
 """
 from __future__ import annotations
 
@@ -26,27 +22,63 @@ import re
 
 from amplify_server.server_secrets import _load_server_file, save_server_config
 
-MAX_ARGS = 20
+MAX_ARGS = 100
 MAX_VALUE = 200
 MAX_VALUES = 50
 STYLES = ("separate", "joined", "switch")
-KINDS = ("environment", "choice", "switch")
+KINDS = ("choice", "switch")
 FLAG = re.compile(r"^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]{0,63})$")
-RESERVED = frozenset({
-    "-p", "-n", "--numprocesses", "--maxprocesses", "--dist", "--alluredir", "-o", "--override-ini", "--headed",
-    "--basetemp", "--rootdir", "--confcutdir", "--pyargs", "-h", "--help", "-V", "--version",
-})
+RESERVED = frozenset()
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_ENV_NAME = re.compile(r"^[a-z0-9_-]{1,64}$")
 _KEY = "grid_pytest_args"
+
+# The flags the runner used to own are shown to admins as hidden definitions. Blank/off defaults preserve the
+# runner's existing command exactly until an admin deliberately enables or selects an override.
+RUNNER_ARGUMENTS = [
+    {"flag": "-p", "label": "pytest plugin", "kind": "choice", "style": "separate",
+     "values": ["gridtest.results_plugin", "gridtest.allure_labels", "no:cacheprovider"],
+     "default": "", "required": False, "visible": False},
+    {"flag": "-n", "label": "pytest xdist processes", "kind": "choice", "style": "separate",
+     "values": ["auto", "1", "2", "3", "4", "8"], "default": "", "required": False, "visible": False},
+    {"flag": "--numprocesses", "label": "pytest xdist processes", "kind": "choice", "style": "separate",
+     "values": ["auto", "1", "2", "3", "4", "8"], "default": "", "required": False, "visible": False},
+    {"flag": "--maxprocesses", "label": "pytest xdist process cap", "kind": "choice", "style": "separate",
+     "values": ["1", "2", "3", "4", "8"], "default": "", "required": False, "visible": False},
+    {"flag": "--dist", "label": "pytest xdist distribution", "kind": "choice", "style": "separate",
+     "values": ["load", "loadscope", "loadfile", "loadgroup", "worksteal", "no"],
+     "default": "", "required": False, "visible": False},
+    {"flag": "--alluredir", "label": "Allure results directory", "kind": "choice", "style": "joined",
+     "values": ["allure/results"], "default": "", "required": False, "visible": False},
+    {"flag": "-o", "label": "pytest override", "kind": "choice", "style": "separate",
+     "values": ["cache_dir=.pytest_cache", "xfail_strict=True"],
+     "default": "", "required": False, "visible": False},
+    {"flag": "--override-ini", "label": "pytest override.ini", "kind": "choice", "style": "separate",
+     "values": ["addopts=", "xfail_strict=True"], "default": "", "required": False, "visible": False},
+    {"flag": "--headed", "label": "Headed browser", "kind": "switch", "style": "switch",
+     "default": False, "visible": False},
+    {"flag": "--basetemp", "label": "pytest base temporary directory", "kind": "choice", "style": "separate",
+     "values": [".pytest_tmp", "/tmp/pytest"], "default": "", "required": False, "visible": False},
+    {"flag": "--rootdir", "label": "pytest root directory", "kind": "choice", "style": "separate",
+     "values": [".", "tests"], "default": "", "required": False, "visible": False},
+    {"flag": "--confcutdir", "label": "pytest conftest cutoff directory", "kind": "choice", "style": "separate",
+     "values": [".", "tests"], "default": "", "required": False, "visible": False},
+    {"flag": "--pyargs", "label": "Python module arguments", "kind": "switch", "style": "switch",
+     "default": False, "visible": False},
+    {"flag": "-h", "label": "pytest short help", "kind": "switch", "style": "switch",
+     "default": False, "visible": False},
+    {"flag": "--help", "label": "pytest help", "kind": "switch", "style": "switch",
+     "default": False, "visible": False},
+    {"flag": "-V", "label": "pytest short version", "kind": "switch", "style": "switch",
+     "default": False, "visible": False},
+    {"flag": "--version", "label": "pytest version", "kind": "switch", "style": "switch",
+     "default": False, "visible": False},
+]
 
 
 def check(flag, style, value) -> str | None:
     """None when (flag, style, value) is an acceptable argument, else why not."""
     if not isinstance(flag, str) or not FLAG.match(flag):
         return f"{flag!r} is not a pytest option name (like -m or --env)"
-    if flag in RESERVED:
-        return f"{flag} is set by the Grid runner itself and cannot be configured"
     if style not in STYLES:
         return f"style must be one of {', '.join(STYLES)}"
     if style == "switch":
@@ -85,6 +117,12 @@ def normalize(item) -> dict:
         raise ValueError("Each argument must be an object")
     flag = _text(item.get("flag"), "The option", 66)
     kind = item.get("kind") or "choice"
+    if kind == "environment":                  # migrate old values to an ordinary pytest choice
+        kind = "choice"
+        if not item.get("values"):
+            from amplify_server.server_secrets import load_grid_environments
+            old = load_grid_environments()
+            item = {**item, "values": old["environments"], "default": old["default_environment"]}
     if kind not in KINDS:
         raise ValueError(f"{flag or 'An argument'}: kind must be one of {', '.join(KINDS)}")
     style = "switch" if kind == "switch" else (item.get("style") or "separate")
@@ -95,27 +133,16 @@ def normalize(item) -> dict:
         raise ValueError(problem)
     label = _text(item.get("label"), f"{flag}: the label", 60) or flag
     out = {"flag": flag, "label": label, "kind": kind, "style": style}
+    visible = item.get("visible", True)
+    if not isinstance(visible, bool):
+        raise ValueError(f"{flag}: show in New run is true or false")
+    if not visible:
+        out["visible"] = False
     if kind == "switch":
         default = item.get("default", False)
         if not isinstance(default, bool):
             raise ValueError(f"{flag}: a switch's default is on (true) or off (false)")
         out["default"] = default
-    elif kind == "environment":
-        values = item.get("values") or []
-        if not isinstance(values, list) or len(values) > MAX_VALUES:
-            raise ValueError(f"{flag}: give at most {MAX_VALUES} environments")
-        clean = []
-        for v in values:
-            v = v.strip().lower() if isinstance(v, str) else v
-            if not isinstance(v, str) or not _ENV_NAME.match(v):
-                raise ValueError(f"{flag}: environment names are letters, numbers, '-' and '_' ({v!r})")
-            if v not in clean:
-                clean.append(v)
-        default = (_text(item.get("default"), f"{flag}: the default", 64) or "").lower()
-        if default and default not in clean:
-            raise ValueError(f"{flag}: the default environment must be one of its values")
-        if clean:
-            out.update(values=clean, default=default or clean[0])
     elif kind == "choice":
         values = item.get("values")
         if not isinstance(values, list) or not values or len(values) > MAX_VALUES:
@@ -148,8 +175,6 @@ def validate_definitions(items) -> list[dict]:
     duplicate = next((f for f in flags if flags.count(f) > 1), None)
     if duplicate:
         raise ValueError(f"{duplicate} is defined twice")
-    if sum(d["kind"] == "environment" for d in out) > 1:
-        raise ValueError("Only one argument can take the run's environment")
     return out
 
 
@@ -164,6 +189,13 @@ def load_definitions() -> list[dict]:
         return []                                    # a hand-edited file that breaks the rules passes nothing
 
 
+def admin_definitions(items=None) -> list[dict]:
+    """Definitions for the Admin table: saved choices plus every runner-owned option, hidden by default."""
+    saved = load_definitions() if items is None else validate_definitions(items)
+    flags = {d["flag"] for d in saved}
+    return validate_definitions(saved + [d for d in RUNNER_ARGUMENTS if d["flag"] not in flags])
+
+
 def save_definitions(items) -> list[dict]:
     clean = validate_definitions(items)
     data = _load_server_file()
@@ -172,21 +204,14 @@ def save_definitions(items) -> list[dict]:
     return clean
 
 
-# ── a run's environment ──────────────────────────────────────────────────────
-
-def run_environments(definitions: list[dict]) -> dict:
-    """{"environments", "default_environment"} a run may use: the "Run's environment" argument's values, else the
-    Grid Environments saved earlier in Admin → Grid ({"environments": []} = the coordinator's own list)."""
-    env = next((d for d in definitions if d.get("kind") == "environment" and d.get("values")), None)
-    if env:
-        return {"environments": list(env["values"]), "default_environment": env.get("default") or env["values"][0]}
-    from amplify_server.server_secrets import load_grid_environments
-    return load_grid_environments()
+def save_admin_definitions(items) -> list[dict]:
+    """Save the Admin table and restore any missing runner option rows as hidden presets."""
+    return save_definitions(admin_definitions(items))
 
 
 # ── a run's choice (Grid tab) ─────────────────────────────────────────────────
 
-def resolve(definitions: list[dict], selection, environment: str | None) -> list[dict]:
+def resolve(definitions: list[dict], selection) -> list[dict]:
     """The run's arguments [{"flag", "style", "value"}] for what the user picked. Raises ValueError."""
     if selection is None:
         selection = {}
@@ -199,20 +224,16 @@ def resolve(definitions: list[dict], selection, environment: str | None) -> list
     out = []
     for d in definitions:
         flag, kind, style = d["flag"], d["kind"], d["style"]
-        if kind == "environment":
-            if environment:
-                value = environment
-            else:
-                continue
-        elif kind == "switch":
-            on = selection.get(flag, d.get("default", False))
+        visible = d.get("visible", True)
+        if kind == "switch":
+            on = selection.get(flag, d.get("default", False)) if visible else d.get("default", False)
             if not isinstance(on, bool):
                 raise ValueError(f"{d['label']} is on (true) or off (false)")
             if on:
                 out.append({"flag": flag, "style": "switch", "value": None})
             continue
         else:
-            value = selection.get(flag, d.get("default", ""))
+            value = selection.get(flag, d.get("default", "")) if visible else d.get("default", "")
             if value is None or value == "":
                 if d.get("required"):
                     raise ValueError(f"Choose a value for {d['label']}")

@@ -35,6 +35,7 @@ FULL_ONLY_ENDPOINTS = {
     ("GET", "/api/runs"),
     ("GET", "/api/runs/{run_id}"),
     ("POST", "/api/runs/{run_id}/cancel"),
+    ("DELETE", "/api/runs/{run_id}"),
     ("GET", "/api/runners/{runner_id}/view"),
     ("GET", "/api/chunks/{chunk_id}"),
     ("GET", "/api/pods"),

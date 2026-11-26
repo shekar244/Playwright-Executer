@@ -21,9 +21,6 @@ def test_no_arguments_no_words(args):
 
 
 @pytest.mark.parametrize("args", [
-    [{"flag": "-p", "value": "no:gridtest.results_plugin"}],
-    [{"flag": "--alluredir", "style": "joined", "value": "/tmp/x"}],
-    [{"flag": "-o", "value": "cache_dir=/app"}],
     [{"flag": "--", "value": "x"}],
     [{"flag": "tests/other.py", "style": "switch"}],
     [{"flag": "--lf", "style": "switch", "value": "tests/other.py"}],
@@ -31,12 +28,36 @@ def test_no_arguments_no_words(args):
     [{"flag": "--env", "value": "a\nb"}],
     [{"flag": "-m", "style": "joined", "value": "x"}],
     [{"flag": "--env", "value": "a"}, {"flag": "--env", "value": "b"}],
-    [{"flag": f"--o{i}", "style": "switch"} for i in range(21)],
+    [{"flag": f"--o{i}", "style": "switch"} for i in range(101)],
     "--env qa", ["--env"], {"flag": "--env"},
 ])
 def test_arguments_that_break_the_rules_are_refused(args):
     with pytest.raises(pa.InvalidArguments):
         pa.words(args)
+
+
+@pytest.mark.parametrize("flag,value,style", [
+    ("--alluredir", "/tmp/results", "separate"),
+    ("--basetemp", "/tmp/base", "separate"),
+    ("--confcutdir", "tests", "separate"),
+    ("--dist", "loadscope", "separate"),
+    ("--maxprocesses", "2", "separate"),
+    ("--numprocesses", "2", "separate"),
+    ("--override-ini", "addopts=", "separate"),
+    ("--rootdir", "tests", "separate"),
+    ("-n", "2", "separate"),
+    ("-o", "xfail_strict=True", "separate"),
+    ("-p", "no:cacheprovider", "separate"),
+    ("--headed", None, "switch"),
+    ("--pyargs", None, "switch"),
+    ("-h", None, "switch"),
+    ("--help", None, "switch"),
+    ("-V", None, "switch"),
+    ("--version", None, "switch"),
+])
+def test_runner_options_are_accepted_on_the_runner(flag, value, style):
+    expected = [flag] if style == "switch" else [flag, value]
+    assert pa.words([{"flag": flag, "style": style, "value": value}]) == expected
 
 
 def test_the_runner_passes_the_chunks_arguments_to_pytest(runner, monkeypatch):
@@ -52,9 +73,9 @@ def test_the_runner_passes_the_chunks_arguments_to_pytest(runner, monkeypatch):
 def test_a_chunk_with_bad_arguments_fails_with_the_reason_and_runs_nothing(runner, monkeypatch):
     monkeypatch.setattr(runner.chunk_runner, "run_pytest", lambda *a: pytest.fail("pytest must not run"))
 
-    result = runner._run_chunk(["t.py::a"], "qa", True, None, None, [{"flag": "-p", "value": "evil"}])
+    result = runner._run_chunk(["t.py::a"], "qa", True, None, None, [{"flag": "--bad option", "value": "evil"}])
 
-    assert result["success"] is False and "Invalid pytest arguments" in result["stderr"] and "-p" in result["stderr"]
+    assert result["success"] is False and "Invalid pytest arguments" in result["stderr"] and "bad option" in result["stderr"]
 
 
 def test_without_arguments_the_command_is_as_before(runner, monkeypatch):

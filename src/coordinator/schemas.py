@@ -9,8 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .artifacts import valid_repo, valid_sha
 from .pytest_args import PytestArg, validate_list as validate_pytest_args
 from .config import (
-    API_TOKEN, DEFAULT_BROWSER, DEFAULT_CHUNK_SIZE, DEFAULT_ENVIRONMENT, POD_API_TOKEN,
-    SUPPORTED_BROWSERS, SUPPORTED_ENVIRONMENTS,
+    API_TOKEN, DEFAULT_BROWSER, DEFAULT_CHUNK_SIZE, POD_API_TOKEN, SUPPORTED_BROWSERS,
 )
 
 FULL, POD = "full", "pod"
@@ -75,29 +74,17 @@ def validate_browser(browser: str) -> str:
     return browser
 
 
-def validate_environment(environment: str) -> str:
-    environment = environment.lower()
-    if environment not in SUPPORTED_ENVIRONMENTS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Unsupported environment '{environment}'. Choose one of: {SUPPORTED_ENVIRONMENTS}",
-        )
-    return environment
-
-
 # --- Pydantic Schemas ------------------------------------------------------------
 class TestChunk(BaseModel):
     chunk_id: str
     tests: List[str]
     browser: str = DEFAULT_BROWSER
-    environment: str = DEFAULT_ENVIRONMENT
 
     _check_tests = field_validator("tests")(lambda v: [validate_test_id(t) for t in v])
 
 
 class RunRequest(BaseModel):
     tests: List[str] = Field(min_length=1)
-    environment: str = DEFAULT_ENVIRONMENT
     browsers: List[str] = Field(default_factory=lambda: [DEFAULT_BROWSER], min_length=1)
     chunk_size: int = Field(default=DEFAULT_CHUNK_SIZE, ge=1, le=10)
     requested_by: Optional[str] = Field(default=None, max_length=200)

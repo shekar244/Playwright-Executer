@@ -44,6 +44,17 @@ def cache_root() -> Path:
     return Path(settings.DATABASE_PATH).parent / "grid_reports"
 
 
+def delete_cached(run_id: str) -> bool:
+    """Remove every cached report version for a run."""
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+        return False
+    run_dir = cache_root() / run_id
+    if run_dir.is_symlink() or not run_dir.is_dir():
+        return False
+    shutil.rmtree(run_dir)
+    return True
+
+
 # Grid reports are shown in a sandboxed frame (no allow-same-origin). There, merely reading window.localStorage,
 # sessionStorage or document.cookie throws, and Allure's report reads them unguarded at start-up and stays blank.
 # This script goes first in <head> and swaps in in-memory versions ONLY when the real ones are blocked.

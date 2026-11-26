@@ -24,14 +24,15 @@ class RecordingSession:
 
 def test_config_lists_the_features_clients_can_probe(coordinator):
     features = coordinator.get_config()["features"]
-    assert features == ["code-delivery", "allure-reports", "lease-tokens", "pod-token", "live-view", "pytest-args"]
+    assert features == ["code-delivery", "allure-reports", "lease-tokens", "pod-token", "live-view", "pytest-args",
+                        "delete-runs"]
     assert isinstance(features, list) and all(isinstance(f, str) for f in features)
 
 
 def test_config_keeps_its_existing_keys_and_hands_out_a_copy(coordinator):
     first = coordinator.get_config()
-    assert {"browsers", "environments", "default_browser", "default_environment",
-            "default_chunk_size"} <= first.keys()
+    assert {"browsers", "default_browser", "default_chunk_size"} <= first.keys()
+    assert "environments" not in first and "default_environment" not in first
     first["features"].append("tampered")
     assert coordinator.get_config()["features"] == config.FEATURES
     assert {"lease-tokens", "pod-token"} <= set(config.FEATURES)

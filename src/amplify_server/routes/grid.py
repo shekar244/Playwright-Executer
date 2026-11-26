@@ -6,7 +6,7 @@ This blueprint lets the Amplify UI choose tests / environment / browsers, start 
 watch pods and runs. The coordinator URL and token stay server-side; browsers never see them.
 
   GET  /api/grid/status              — configured? reachable?
-  GET  /api/grid/config              — browsers + environments the coordinator allows
+  GET  /api/grid/config              — browsers and run defaults the coordinator allows
   GET  /api/grid/pods                — runner pods and their status
   GET  /api/grid/runs                — recent runs with progress
   GET  /api/grid/runs/<run_id>       — one run: chunks and per-test outcomes
@@ -75,7 +75,6 @@ def probe() -> dict:
     status = {"configured": True, "reachable": code == 200, "url": _coordinator_url(),
               "error": None if code == 200 else data.get("error")}
     if code == 200:
-        status["environments"] = len(data.get("environments") or [])
         status["browsers"] = len(data.get("browsers") or [])
     return status
 
@@ -240,14 +239,8 @@ def grid_status():
 def grid_config():
     payload, status = coordinator_request("GET", "/api/config")
     if status == 200 and isinstance(payload, dict):
-        configured = grid_args.run_environments(grid_args.load_definitions())
-        environments = configured["environments"]
-        if environments:
-            payload["environments"] = environments
-            payload["default_environment"] = (
-                configured["default_environment"] if configured["default_environment"] in environments
-                else environments[0]
-            )
+        payload.pop("environments", None)
+        payload.pop("default_environment", None)
     return jsonify(payload), status
 
 
@@ -313,8 +306,9 @@ def grid_test_tree():
 @bp.route("/api/grid/pytest-args")
 @require_auth
 def grid_pytest_args():
-    """The extra pytest arguments an admin configured: what the Grid tab's New run form offers."""
-    return jsonify({"arguments": grid_args.load_definitions()})
+    """The selectable pytest arguments the Grid tab's New run form offers."""
+    visible = [d for d in grid_args.load_definitions() if d.get("visible", True)]
+    return jsonify({"arguments": visible})
 
 
 @bp.route("/api/grid/chunks/<chunk_id>")
@@ -375,15 +369,8 @@ def _selection(body: dict) -> tuple[dict | None, str | None]:
     tests = [t.strip() for t in tests if t.strip()]
     if not tests:
         return None, "Select at least one test"
-    environment, browsers = body.get("environment"), body.get("browsers")
-    if environment is not None and not isinstance(environment, str):
-        return None, "environment must be text"
-    environment = (environment or "").strip().lower() or None
+    browsers = body.get("browsers")
     definitions = grid_args.load_definitions()
-    configured = grid_args.run_environments(definitions)
-    environment = environment or configured["default_environment"] or None    # the run's and --env's value agree
-    if environment and configured["environments"] and environment not in configured["environments"]:
-        return None, f"Unsupported environment '{environment}'. Choose one of: {configured['environments']}"
     if browsers is not None and (not isinstance(browsers, list) or not all(isinstance(b, str) for b in browsers)):
         return None, "browsers must be a list of browser names (text)"
     chunk_size = DEFAULT_CHUNK_SIZE if body.get("chunk_size") is None else body["chunk_size"]
@@ -394,10 +381,10 @@ def _selection(body: dict) -> tuple[dict | None, str | None]:
     if repo_path is not None and not isinstance(repo_path, str):
         return None, "repo_path must be a folder path"
     try:
-        pytest_args = grid_args.resolve(definitions, body.get("pytest_args"), environment)
+        pytest_args = grid_args.resolve(definitions, body.get("pytest_args"))
     except ValueError as exc:
         return None, str(exc)
-    return {"tests": tests, "environment": environment, "browsers": browsers or None,
+    return {"tests": tests, "browsers": browsers or None,
             "chunk_size": chunk_size, "requested_by": getattr(getattr(g, "user", None), "username", None),
             "pytest_args": pytest_args or None}, None
 
