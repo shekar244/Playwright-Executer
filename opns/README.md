@@ -298,6 +298,11 @@ oc process -f opns/grid-03-runner-deployment.yaml \
   | oc apply -f -
 ```
 
+This template sets `HOME=/tmp`, `XDG_CONFIG_HOME=/tmp/edge-config` and `XDG_CACHE_HOME=/tmp/edge-cache` so browser
+configuration can be written by the pod's OpenShift UID. These settings apply to every browser using this template;
+the directories are temporary for the lifetime of the pod. Applying the updated Deployment replaces its pods, so
+apply it when runners are idle.
+
 For KEDA autoscaling:
 
 ```bash

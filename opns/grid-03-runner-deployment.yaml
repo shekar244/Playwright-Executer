@@ -62,6 +62,13 @@ objects:
           env:
           - name: BROWSER
             value: ${BROWSER}
+          # Keep browser configuration writable for OpenShift's arbitrary UID.
+          - name: HOME
+            value: /tmp
+          - name: XDG_CONFIG_HOME
+            value: /tmp/edge-config
+          - name: XDG_CACHE_HOME
+            value: /tmp/edge-cache
           - name: COORDINATOR_URL
             value: ${COORDINATOR_URL}
           - name: GRID_RUNNER_MODE

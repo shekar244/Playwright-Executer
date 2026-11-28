@@ -107,3 +107,14 @@ def test_persistent_runner_deployments_set_persistent_mode(manifest):
     assert 'name: GRID_RUNNER_MODE' in text and 'value: "persistent"' in text
     assert 'name: GRID_POLL_INTERVAL_SECONDS' in text
     assert 'livenessProbe:' not in text and 'readinessProbe:' not in text
+
+
+def test_openshift_persistent_runners_use_temporary_browser_configuration_directories():
+    yaml = pytest.importorskip("yaml")
+    manifest = yaml.safe_load((ROOT / "opns/grid-03-runner-deployment.yaml").read_text())
+    container = manifest["objects"][0]["spec"]["template"]["spec"]["containers"][0]
+    env = {item["name"]: item.get("value") for item in container["env"]}
+
+    assert env["HOME"] == "/tmp"
+    assert env["XDG_CONFIG_HOME"] == "/tmp/edge-config"
+    assert env["XDG_CACHE_HOME"] == "/tmp/edge-cache"

@@ -141,6 +141,9 @@ Set `grid-coordinator-url` and `grid-api-token` in `amplify-secrets` so QEA can 
 
 The Coordinator supports `dev, qa, perf, prod, qa3, qa4, int`. KEDA must be installed before applying `grid-runners`; without KEDA, use `k8s/grid-runners/job-example.yaml` for batch Jobs or `k8s/grid-runners/deployment-example.yaml` (`GRID_RUNNER_MODE=persistent`) for always-on Deployment pods.
 
+The Kubernetes runner image provides a writable `/home/testrunner`. The OpenShift persistent runner template instead
+sets its home and XDG directories under `/tmp` for arbitrary OpenShift UIDs; see [the OpenShift README](../opns/README.md).
+
 `k8s/deploy-grid.sh` is the image/build/deploy helper:
 
 ```bash
