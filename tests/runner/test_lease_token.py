@@ -34,7 +34,7 @@ def _no_secret_printed(capsys):
 @pytest.fixture
 def fast_chunks(runner, monkeypatch):
     """run_assigned_tests without pytest: one passing chunk and one Allure result file to upload."""
-    def run(tests, environment="", repo=None, sha=None, allure_dir=None, pytest_args=None):
+    def run(tests, environment="", repo=None, sha=None, allure_dir=None, pytest_args=None, **kwargs):
         if allure_dir:
             Path(allure_dir, "r-result.json").write_text('{"status": "passed"}')
         return [{"tests": tests, "environment": environment, "browser": "chromium", "success": True,
@@ -199,6 +199,23 @@ def test_no_release_is_attempted_for_a_chunk_that_was_submitted(runner, coordina
 
 
 # ---------------------------------------------------------------- 403: this pod no longer holds the chunk
+
+def test_a_cancelled_result_submission_stops_the_pod_before_it_leases_another_run(
+        runner, coordinator, fast_chunks, keep_sigterm_handler, capsys):
+    coordinator.lease_tokens[CHUNK] = TOKEN
+    coordinator.leases.extend([make_lease(), make_lease("another-run-chunk")])
+    coordinator.submit_statuses = [403]
+    coordinator.submit_reply = {"detail": "This chunk's run was cancelled"}
+
+    runner.poll_and_execute()
+
+    assert len(coordinator.leases) == 1
+    assert coordinator.events == []
+    assert coordinator.releases == [(CHUNK, "pod-test-1", TOKEN)]
+    assert ("POST", "/api/runners/pod-test-1/exit") in [(m, p) for m, p, _, _ in coordinator.requests]
+    _no_secret_printed(capsys)
+    _no_secret_in_urls(coordinator)
+
 
 def test_a_403_on_submit_is_reported_and_the_loop_carries_on(runner, coordinator, fast_chunks,
                                                               keep_sigterm_handler, capsys):

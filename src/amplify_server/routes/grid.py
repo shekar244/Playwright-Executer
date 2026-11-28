@@ -203,6 +203,19 @@ def coordinator_download(path: str, *, headers: dict | None = None, max_bytes: i
                            max_bytes=REPORT_MAX_BYTES if max_bytes is None else max_bytes)
 
 
+def coordinator_open(method: str, path: str, *, params: dict | None = None,
+                     headers: dict | None = None, timeout: float = 300):
+    """Open a bounded coordinator response for callers that must stream it to a browser."""
+    target = _target(path, params)
+    if target is None:
+        raise OSError(_NOT_CONFIGURED)
+    url, auth = target
+    return urllib.request.urlopen(
+        urllib.request.Request(url, headers={**auth, **(headers or {})}, method=method),
+        timeout=timeout,
+    )
+
+
 def coordinator_has_code(repo: str, sha: str) -> bool:
     """Does the coordinator already hold this snapshot? (HEAD /api/code/<repo>/<sha>)"""
     reply = coordinator_raw("HEAD", f"/api/code/{repo}/{sha}")

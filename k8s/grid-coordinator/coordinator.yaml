@@ -64,7 +64,7 @@ spec:
       serviceAccountName: playwright-coordinator
       terminationGracePeriodSeconds: 30
       # imagePullSecrets:
-      # - name: artifactory-regcred      # docker-registry secret for artifactory.lipstack.sephoraus.com:443
+      # - name: artifactory-regcred      # docker-registry secret for artifactory.lipstack.orgnameus.com:443
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001
@@ -73,7 +73,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: coordinator
-        image: artifactory.lipstack.sephoraus.com:443/playwright-coordinator:latest
+        image: artifactory.lipstack.orgnameus.com:443/playwright-coordinator:latest
         ports:
         - name: http
           containerPort: 8000

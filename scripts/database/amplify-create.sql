@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS scheduler_executions (
 
 CREATE INDEX IF NOT EXISTS idx_scheduler_executions_user
     ON scheduler_executions(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_scheduler_executions_recent
+    ON scheduler_executions(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_scheduler_executions_job
     ON scheduler_executions(job_id, created_at DESC);
 

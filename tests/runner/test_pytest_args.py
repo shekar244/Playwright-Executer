@@ -63,7 +63,8 @@ def test_runner_options_are_accepted_on_the_runner(flag, value, style):
 def test_the_runner_passes_the_chunks_arguments_to_pytest(runner, monkeypatch):
     seen = []
     monkeypatch.setattr(runner.chunk_runner, "run_pytest",
-                        lambda args, env, cwd, timeout: seen.append(args) or runner.chunk_runner.PytestOutcome(0, "", ""))
+                        lambda args, env, cwd, timeout, cancelled=None: seen.append(args)
+                        or runner.chunk_runner.PytestOutcome(0, "", ""))
 
     runner._run_chunk(["t.py::a"], "qa3", True, None, None, [{"flag": "--env", "style": "separate", "value": "qa3"}])
 
@@ -81,7 +82,8 @@ def test_a_chunk_with_bad_arguments_fails_with_the_reason_and_runs_nothing(runne
 def test_without_arguments_the_command_is_as_before(runner, monkeypatch):
     seen = []
     monkeypatch.setattr(runner.chunk_runner, "run_pytest",
-                        lambda args, env, cwd, timeout: seen.append(args) or runner.chunk_runner.PytestOutcome(0, "", ""))
+                        lambda args, env, cwd, timeout, cancelled=None: seen.append(args)
+                        or runner.chunk_runner.PytestOutcome(0, "", ""))
 
     runner._run_chunk(["t.py::a"], "qa", True, None, None)
 
@@ -94,7 +96,8 @@ def test_the_poll_loop_hands_the_leased_arguments_to_the_chunk(runner, coordinat
     coordinator.leases.append({"chunk_id": "c-2", "tests": ["t.py::b"], "environment": "qa3"})     # an older coordinator
     seen = []
     monkeypatch.setattr(runner, "run_assigned_tests", lambda tests, environment="", repo=None, sha=None, allure_dir=None,
-                        pytest_args=None: seen.append(pytest_args) or [{"tests": tests, "success": True, "test_results": []}])
+                        pytest_args=None, **kwargs: seen.append(pytest_args)
+                        or [{"tests": tests, "success": True, "test_results": []}])
 
     runner.poll_and_execute()
 

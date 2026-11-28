@@ -34,6 +34,9 @@
   --shadow-md: 0 2px 6px rgba(0,0,0,0.06), 0 8px 24px rgba(0,0,0,0.06);
   --shadow-lg: 0 8px 40px rgba(0,0,0,0.14);
   --tr: 0.2s cubic-bezier(0.25, 0.1, 0.25, 1);
+  --control-selected-bg: #303640;
+  --control-selected-border: #242933;
+  --control-selected-fg: #ffffff;
 }
 
 /* ── Dark ── */
@@ -147,6 +150,13 @@ body.theme-ocean {
   --header-bg: rgba(232,240,254,0.88); --input-bg: #ffffff; --input-border: rgba(30,80,160,0.18);
   --log-bg: #f0f5ff; --chart-grid: rgba(30,80,160,0.08);
   --shadow-sm: 0 1px 2px rgba(25,113,194,0.06); --shadow-md: 0 2px 8px rgba(25,113,194,0.08); --shadow-lg: 0 8px 30px rgba(25,113,194,0.14);
+}
+
+body.dark-theme, body.theme-midnight, body.theme-nord,
+body.theme-rose, body.theme-forest {
+  --control-selected-bg: #454c59;
+  --control-selected-border: #596272;
+  --control-selected-fg: #ffffff;
 }
 
 html { color-scheme: light; }
@@ -496,6 +506,21 @@ table.history-tbl tbody tr:hover td { background: var(--accent-glow); }
 .vtab-panel { flex: 1; padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .vtab-panel.hidden { display: none; }
 .mapping-group-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); border-bottom: 0.5px solid var(--border); padding-bottom: 6px; margin-bottom: 2px; }
+
+button[class].active, button[class].selected, button[aria-pressed="true"], button[aria-expanded="true"] {
+  background: var(--control-selected-bg) !important;
+  border-color: var(--control-selected-border) !important;
+  color: var(--control-selected-fg) !important;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.22);
+}
+.tab-btn.active, .cfg-tab-btn.active, .admin-tab.active, .fm-sheet-tab.active {
+  border-bottom-color: var(--accent) !important;
+}
+.grid-browsers label:has(input:checked) {
+  background: var(--control-selected-bg) !important;
+  border-color: var(--control-selected-border) !important;
+  color: var(--control-selected-fg) !important;
+}
 
 /* ── Theme toggle: iOS switch ── */
 .theme-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; margin-left: 4px; }

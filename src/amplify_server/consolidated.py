@@ -157,13 +157,17 @@ def normalize_grid_run(detail: Mapping) -> dict:
                 "cancelled" if c.get("status") == "cancelled" else None)       # cancelled tests will never run
             tests = [{"name": n, "outcome": outcome, "duration_s": None, "message": None}
                      for n in pc.texts(c.get("tests"))]
+        playwright = c.get("playwright") if isinstance(c.get("playwright"), dict) else {}
         chunks.append({
             "chunk_id": pc.text(c.get("chunk_id")), "browser": pc.text(c.get("browser")).lower(),
             "pod": pc.text(c.get("assigned_runner")), "status": pc.text(c.get("status")),
             "passed": _num(c.get("passed")), "failed": _num(c.get("failed")), "broken": 0,
             "skipped": _num(c.get("skipped")), "duration_s": pc.duration(result.get("duration_seconds")),
             "updated_ms": pc.iso_to_ms(c.get("updated_at")), "tests": tests,
-            "has_log": c.get("status") == "completed", "has_allure": c.get("has_allure") is True})
+            "has_log": c.get("status") == "completed", "has_allure": c.get("has_allure") is True,
+            "trace_count": _num(playwright.get("trace_count")),
+            "video_count": _num(playwright.get("video_count")),
+            "playwright_bytes": _num(playwright.get("bytes"))})
     # The run's Allure report is built from its chunks' raw results: it exists once any chunk uploaded some.
     return {"id": pc.text(detail.get("run_id")), "source": GRID, "started_ms": pc.iso_to_ms(detail.get("created_at")),
             "environment": _run_environment(detail),
@@ -197,7 +201,8 @@ def normalize_local_record(record: Mapping) -> dict:
             "chunks": [{"chunk_id": run_id, "browser": pc.text(record.get("browser")).lower(), "pod": "",
                         "status": "completed", **{k: _num(stats.get(k)) for k in COUNT_KEYS},
                         "duration_s": round(total_s, 2) if tests else None, "updated_ms": ts or None,
-                        "tests": tests, "has_log": False}]}
+                        "tests": tests, "has_log": False, "trace_count": 0,
+                        "video_count": 0, "playwright_bytes": 0}]}
 
 
 # ── Filtering ─────────────────────────────────────────────────────────────────
@@ -301,17 +306,23 @@ def summarize_run(run: Mapping) -> dict:
     chunks = run["chunks"]
     browsers = sorted({c["browser"] for c in chunks if c["browser"]})
     return {"id": run["id"], "source": run["source"], "started_ms": run["started_ms"],
+            "updated_ms": max((c["updated_ms"] for c in chunks if c["updated_ms"] is not None), default=None),
             "environment": run["environment"], "browsers": browsers,
             "pods": sorted({c["pod"] for c in chunks if c["pod"]}), "status": run_status(run),
             "totals": _sum_counts(chunks), "duration_s": _duration_s(run), "chunks": len(chunks),
             "requested_by": run.get("requested_by", ""), "repo": run.get("repo", ""), "sha": run.get("sha", ""),
-            "has_report": bool(run.get("has_report")), "has_logs": any(c["has_log"] for c in chunks)}
+            "has_report": bool(run.get("has_report")), "has_logs": any(c["has_log"] for c in chunks),
+            "trace_count": sum(_num(c.get("trace_count")) for c in chunks),
+            "video_count": sum(_num(c.get("video_count")) for c in chunks),
+            "playwright_bytes": sum(_num(c.get("playwright_bytes")) for c in chunks)}
 
 
 def test_report_rows(runs: Iterable[Mapping]) -> list[dict]:
     """Aggregate per-test results across runs for a searchable report index."""
     grouped = {}
     for run in runs:
+        trace_count = sum(_num(chunk.get("trace_count")) for chunk in run["chunks"])
+        video_count = sum(_num(chunk.get("video_count")) for chunk in run["chunks"])
         for chunk in run.get("chunks", []):
             for test in chunk.get("tests", []):
                 name = pc.text(test.get("name"))
@@ -322,6 +333,7 @@ def test_report_rows(runs: Iterable[Mapping]) -> list[dict]:
                     "broken": 0, "skipped": 0, "unknown": 0, "browsers": set(), "sources": set(),
                     "last_run_ms": None, "last_run_id": "", "last_source": "",
                     "last_outcome": "", "last_duration_s": None, "last_uid": "",
+                    "last_trace_count": 0, "last_video_count": 0,
                     "has_report": False, "run_reports": [],
                     "run_ids": set(),
                 })
@@ -342,6 +354,7 @@ def test_report_rows(runs: Iterable[Mapping]) -> list[dict]:
                         last_source=pc.text(run.get("source")), last_outcome=outcome,
                         last_duration_s=pc.duration(test.get("duration_s")),
                         last_uid=pc.text(test.get("uid")),
+                        last_trace_count=trace_count, last_video_count=video_count,
                     )
                 row["run_ids"].add((pc.text(run.get("source")), pc.text(run.get("id"))))
                 if run.get("has_report") or test.get("has_report"):
@@ -526,7 +539,8 @@ def build_run_detail(run: Mapping, filters: Filters) -> dict:
         return {"run": None, "chunks": [], "hidden_chunks": len(run["chunks"])}
     view = shown[0]
     chunks = [{**{k: c[k] for k in ("chunk_id", "browser", "pod", "status", "passed", "failed", "broken", "skipped",
-                                    "duration_s", "has_log", "tests")}, "state": chunk_state(view, c)}
+                                    "duration_s", "has_log", "tests", "trace_count", "video_count",
+                                    "playwright_bytes")}, "state": chunk_state(view, c)}
               for c in view["chunks"]]
     return {"run": summarize_run(view), "chunks": chunks,
             "hidden_chunks": len(run["chunks"]) - len(chunks)}

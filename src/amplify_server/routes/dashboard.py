@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 from flask import Blueprint, Response, jsonify, request, send_file, send_from_directory, g
 
-from amplify_server import consolidated, grid_data, grid_reports, report_viewer
+from amplify_server import consolidated, grid_data, grid_reports, playwright_artifacts, report_viewer
 from amplify_server import payload_coerce as pc
 
 from amplify_server.routes.history import (
@@ -247,8 +247,8 @@ def dashboard_delete_run(source, run_id):
     if source not in (consolidated.GRID, consolidated.LOCAL) or not _RUN_ID.fullmatch(run_id):
         return jsonify({"error": "Unknown run"}), 404
     if source == consolidated.GRID:
-        from amplify_server.routes.grid import coordinator_request
-        payload, status = coordinator_request("DELETE", f"/api/runs/{run_id}")
+        from amplify_server.routes import grid
+        payload, status = grid.coordinator_request("DELETE", f"/api/runs/{run_id}")
         if status == 200:
             grid_data.clear_cache()
             grid_reports.delete_cached(run_id)
@@ -335,6 +335,135 @@ def dashboard_report_link():
         "title": title,
         "file": report_file.name,
     })
+
+
+@bp.route("/api/dashboard/playwright/<run_id>")
+@require_auth
+def dashboard_playwright(run_id):
+    """List one Grid run's Playwright traces/videos and mint short-lived viewer/download URLs."""
+    if not _RUN_ID.fullmatch(run_id):
+        return jsonify({"error": "Unknown run"}), 404
+    from amplify_server.routes import grid
+    payload, status = grid.coordinator_request("GET", f"/api/runs/{quote(run_id, safe='')}/playwright")
+    if status != 200 or not isinstance(payload, dict):
+        return jsonify(payload), status
+    chunks = []
+    for chunk in pc.dicts(payload.get("chunks")):
+        chunk_id = pc.text(chunk.get("chunk_id"), 200)
+        if not _RUN_ID.fullmatch(chunk_id):
+            continue
+        files = []
+        for artifact in pc.dicts(chunk.get("files")):
+            path, kind = pc.text(artifact.get("path"), 1000), pc.text(artifact.get("kind"), 20)
+            name = pc.text(artifact.get("name"), 500) or Path(path).name
+            if kind not in ("trace", "video"):
+                continue
+            try:
+                token = playwright_artifacts.mint(g.user.id, run_id, chunk_id, path, kind)
+            except ValueError:
+                continue
+            files.append({
+                "path": path, "name": name, "kind": kind,
+                "size": pc.count(artifact.get("size")),
+                "url": f"/playwright-artifact/{token}",
+            })
+        chunks.append({
+            "chunk_id": chunk_id,
+            "browser": pc.text(chunk.get("browser"), 80),
+            "bytes": pc.count(chunk.get("bytes")),
+            "trace_count": pc.count(chunk.get("trace_count")),
+            "video_count": pc.count(chunk.get("video_count")),
+            "files": files,
+        })
+    return jsonify({
+        "run_id": run_id,
+        "bytes": sum(chunk["bytes"] for chunk in chunks),
+        "trace_count": sum(chunk["trace_count"] for chunk in chunks),
+        "video_count": sum(chunk["video_count"] for chunk in chunks),
+        "chunks": chunks,
+    })
+
+
+@bp.route("/api/dashboard/playwright/<run_id>", methods=["DELETE"])
+@require_admin
+def dashboard_delete_playwright(run_id):
+    """Delete only the run's Playwright traces/videos; keep tests, Allure and reports."""
+    if not _RUN_ID.fullmatch(run_id):
+        return jsonify({"error": "Unknown run"}), 404
+    from amplify_server.routes import grid
+    payload, status = grid.coordinator_request(
+        "DELETE", f"/api/runs/{quote(run_id, safe='')}/playwright"
+    )
+    if status == 200:
+        grid_data.clear_cache()
+    return jsonify(payload), status
+
+
+@bp.route("/playwright-artifact/<token>", methods=["GET", "HEAD", "OPTIONS"])
+def serve_playwright_artifact(token):
+    """Serve an expiring trace/video capability to Amplify's self-hosted viewer."""
+    if request.method == "OPTIONS":
+        response = Response(status=204)
+        response.headers["Access-Control-Allow-Origin"] = "https://trace.playwright.dev"
+        response.headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Range, If-Range"
+        response.headers["Vary"] = "Origin"
+        return response
+    claims = playwright_artifacts.verify(token)
+    if claims is None:
+        return "Playwright artifact not found.", 404
+    from amplify_server.routes.grid import coordinator_open
+    import urllib.error
+
+    forwarded = {
+        name: request.headers[name]
+        for name in ("Range", "If-Range")
+        if request.headers.get(name)
+    }
+    try:
+        upstream = coordinator_open(
+            request.method,
+            f"/api/chunks/{quote(claims['chunk'], safe='')}/playwright/file",
+            params={"path": claims["path"]},
+            headers=forwarded,
+            timeout=300,
+        )
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return ("Playwright artifact not found.", 404) if exc.code == 404 else (
+            "Playwright artifact is unavailable.", 502
+        )
+    except (OSError, urllib.error.URLError):
+        return "Playwright artifact is unavailable.", 502
+
+    def stream():
+        try:
+            while True:
+                block = upstream.read(256 * 1024)
+                if not block:
+                    break
+                yield block
+        finally:
+            upstream.close()
+
+    response = Response(
+        stream() if request.method != "HEAD" else b"",
+        status=upstream.status,
+        content_type=upstream.headers.get("Content-Type", "application/octet-stream"),
+    )
+    for name in ("Content-Length", "Content-Range", "Accept-Ranges", "ETag"):
+        if upstream.headers.get(name):
+            response.headers[name] = upstream.headers[name]
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+    response.headers["Access-Control-Allow-Origin"] = "https://trace.playwright.dev"
+    response.headers["Access-Control-Expose-Headers"] = (
+        "Accept-Ranges, Content-Length, Content-Range, ETag"
+    )
+    response.headers["Vary"] = "Origin"
+    response.call_on_close(upstream.close)
+    return response
 
 
 @bp.route("/rv/<token>/")

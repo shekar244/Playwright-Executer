@@ -21,6 +21,7 @@ POD_ENDPOINTS = {
     ("GET", "/api/runner/lease"),
     ("POST", "/api/results/submit"),
     ("PUT", "/api/chunks/{chunk_id}/allure"),
+    ("PUT", "/api/chunks/{chunk_id}/playwright"),
     ("POST", "/api/chunks/{chunk_id}/release"),
     ("POST", "/api/runners/{runner_id}/heartbeat"),
     ("POST", "/api/runners/{runner_id}/exit"),
@@ -40,6 +41,8 @@ FULL_ONLY_ENDPOINTS = {
     ("DELETE", "/api/runs/{run_id}"),
     ("GET", "/api/runners/{runner_id}/view"),
     ("GET", "/api/chunks/{chunk_id}"),
+    ("GET", "/api/chunks/{chunk_id}/playwright"),
+    ("GET", "/api/chunks/{chunk_id}/playwright/file"),
     ("GET", "/api/pods"),
     ("GET", "/api/results/summary"),
     ("PUT", "/api/code/{repo}/{sha}"),
@@ -47,6 +50,8 @@ FULL_ONLY_ENDPOINTS = {
     ("DELETE", "/api/test-data/{reference}"),
     ("GET", "/api/runs/{run_id}/report/info"),
     ("GET", "/api/runs/{run_id}/report"),
+    ("GET", "/api/runs/{run_id}/playwright"),
+    ("DELETE", "/api/runs/{run_id}/playwright"),
 }
 OPEN_ENDPOINTS = {("GET", "/health"), ("GET", "/ready")}
 
@@ -198,6 +203,7 @@ POD_CALLS = [
     ("GET", "/api/runner/lease", "runner_id=w1&browser=chrome&lease_tokens=1", b"", 404),
     ("POST", "/api/results/submit", "", SUBMIT, 404),
     ("PUT", "/api/chunks/nope/allure", "", b"", 404),
+    ("PUT", "/api/chunks/nope/playwright", "", b"", 404),
     ("POST", "/api/chunks/nope/release", "runner_id=w1", b"", 200),
     ("POST", "/api/runners/w1/heartbeat", "", b"", 200),
     ("POST", "/api/runners/w1/exit", "", b"", 200),

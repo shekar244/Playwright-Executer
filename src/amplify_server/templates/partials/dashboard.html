@@ -86,7 +86,8 @@
 
     <!-- ── Which pod executed what ─────────────────────────────────────────── -->
     <div class="dash-table-wrap">
-      <div class="dash-table-header">
+      <div class="dash-table-header" data-dash-section-toggle="pods" tabindex="0"
+           aria-controls="dashPodView" aria-expanded="false" aria-label="Expand or collapse Pods">
         <h3>Pods</h3>
         <span class="dc-dim" id="dashPodCount"></span>
         <span class="dc-dim" style="margin-left:auto;">Click a pod to see only what it executed</span>
@@ -103,10 +104,15 @@
 
     <!-- ── Runs (click one to drill down) ──────────────────────────────────── -->
     <div class="dash-table-wrap">
-      <div class="dash-table-header">
+      <div class="dash-table-header" data-dash-section-toggle="runs" tabindex="0"
+           aria-controls="dashRunView" aria-expanded="false" aria-label="Expand or collapse Runs">
         <h3>Runs</h3>
         <span class="dc-dim" id="dashRunCount"></span>
-        <span class="dc-dim" style="margin-left:auto;">Click a run for pods, logs and reports</span>
+        <select id="dashRunPicker" class="dc-run-picker" aria-label="Select a run"
+                title="Choose a run from the current filters; reset the filters to see other runs">
+          <option value="">Select a run…</option>
+        </select>
+        <span class="dc-dim" style="margin-left:auto;">Choose a run for details · Reset filters to see others</span>
         <button type="button" class="btn btn-sm" id="dashRunToggle" data-dash-runs-toggle
                 aria-expanded="false" aria-controls="dashRunView">▶ Expand</button>
       </div>
@@ -114,7 +120,7 @@
         <table class="history-tbl" id="dashRunTable">
           <thead style="position:sticky;top:0;z-index:2;"><tr>
             <th>Started</th><th>Source</th><th>Environment</th><th>Browsers</th><th>Status</th>
-            <th>Passed</th><th>Failed</th><th>Skipped</th><th>Duration</th><th>Pods</th><th>Report</th>
+            <th>Passed</th><th>Failed</th><th>Skipped</th><th>Duration</th><th>Pods</th><th>Artifacts</th><th>Report</th>
             {% if user.is_admin %}<th>Actions</th>{% endif %}
           </tr></thead>
           <tbody id="dashRunBody"></tbody>
@@ -124,7 +130,8 @@
 
     <!-- ── Reports grouped by test case ────────────────────────────────────── -->
     <div class="dash-table-wrap">
-      <div class="dash-table-header">
+      <div class="dash-table-header" data-dash-section-toggle="test-reports" tabindex="0"
+           aria-controls="dashTestReportView" aria-expanded="false" aria-label="Expand or collapse Test reports">
         <h3>Test reports</h3>
         <span class="dc-dim" id="dashTestReportCount"></span>
         <span class="dc-dim" style="margin-left:auto;">Grouped across the filtered runs</span>
@@ -170,7 +177,7 @@
       <div id="dashDetailNote" class="dc-note" style="display:none;"></div>
       <div style="overflow-x:auto;">
         <table class="history-tbl" id="dashChunkTable">
-          <thead><tr><th>Browser</th><th>Pod</th><th>Status</th><th>Tests</th><th>Duration</th><th>Logs</th></tr></thead>
+          <thead><tr><th>Browser</th><th>Pod</th><th>Status</th><th>Tests</th><th>Duration</th><th>Logs</th><th>Traces / video</th></tr></thead>
           <tbody id="dashChunkBody"></tbody>
         </table>
       </div>
@@ -216,6 +223,35 @@
   </div>
 </div>
 
+<!-- ── Playwright trace/video viewer ──────────────────────────────────────── -->
+<div class="dc-overlay" id="dashArtifactModal" style="display:none;">
+  <div class="dc-panel dc-panel-wide" role="dialog" aria-modal="true" aria-labelledby="dashArtifactTitle">
+    <div class="dc-panel-head">
+      <div style="min-width:0;">
+        <div id="dashArtifactTitle" class="dc-panel-title">Playwright artifacts</div>
+        <div id="dashArtifactMeta" class="dc-dim"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        {% if user.is_admin %}
+        <button class="btn btn-sm btn-danger" id="dashArtifactDelete" type="button" disabled>Delete artifacts</button>
+        {% endif %}
+        <a class="btn btn-sm" id="dashArtifactNewTab" href="#" target="_blank" rel="noopener" style="text-decoration:none;display:none;">Open in new tab ↗</a>
+        <a class="btn btn-sm" id="dashArtifactDownload" href="#" download style="text-decoration:none;display:none;">Download</a>
+        <button class="btn btn-sm" id="dashArtifactClose" onclick="dashCloseArtifacts()" type="button">Close ✕</button>
+      </div>
+    </div>
+    <div class="dc-artifact-body">
+      <aside class="dc-artifact-list" id="dashArtifactList"></aside>
+      <section class="dc-artifact-stage">
+        <div class="dc-note" id="dashArtifactNote">Loading Playwright traces and videos…</div>
+        <iframe class="dc-frame dc-trace-frame" id="dashTraceFrame" title="Playwright trace viewer"
+                src="about:blank" allow="cross-origin-isolated" referrerpolicy="no-referrer"></iframe>
+        <video class="dc-video" id="dashVideoPlayer" controls playsinline preload="metadata"></video>
+      </section>
+    </div>
+  </div>
+</div>
+
 <style>
 /* ── Consolidated dashboard ── */
 .dc-dim { font-size:11px; color:var(--text-dim); }
@@ -251,6 +287,12 @@
 .dc-chips { display:flex; flex-wrap:wrap; gap:6px; }
 .dc-chips:empty { display:none; }
 .dash-table-header { flex-wrap:wrap; }
+.dc-run-picker { max-width:min(360px, 100%); }
+.dash-table-header[data-dash-section-toggle] { cursor:pointer; transition:background var(--tr); }
+.dash-table-header[data-dash-section-toggle]:hover { background:var(--surface2); }
+.dash-table-header[data-dash-section-toggle]:focus-visible {
+  outline:2px solid var(--accent); outline-offset:-2px;
+}
 .dc-chip { font:inherit; display:inline-flex; align-items:center; gap:6px; font-size:11px; padding:3px 10px; border-radius:999px;
   background:var(--accent-glow); color:var(--accent); border:1px solid var(--accent-border); cursor:pointer; }
 .dc-chip:hover { filter:brightness(1.1); }
@@ -308,6 +350,23 @@
   color:var(--text); background:var(--surface2); white-space:pre-wrap; word-break:break-word; }
 .dc-log-tests { padding:12px 16px; overflow:auto; max-height:70vh; }
 .dc-frame { flex:1; width:100%; border:0; background:#fff; }
+.dc-artifact-body { display:flex; flex:1; min-height:420px; min-width:0; }
+.dc-artifact-list {
+  width:260px; flex-shrink:0; overflow:auto; padding:8px; border-right:1px solid var(--border);
+  background:var(--surface2); display:flex; flex-direction:column; gap:6px;
+}
+.dc-artifact-item {
+  border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text);
+  text-align:left; padding:9px 10px; cursor:pointer; font:inherit; display:flex; flex-direction:column; gap:3px;
+}
+.dc-artifact-item:hover { border-color:var(--accent); }
+.dc-artifact-item.active { background:var(--control-selected-bg); color:var(--control-selected-fg); border-color:var(--control-selected-border); }
+.dc-artifact-item .dc-dim { color:inherit; opacity:.72; }
+.dc-artifact-stage { flex:1; min-width:0; display:flex; flex-direction:column; }
+.dc-trace-frame { display:none; }
+.dc-video { display:none; width:100%; flex:1; min-height:360px; background:#050505; }
+.dc-artifact-inline { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+.dc-artifact-size { font-size:10.5px; }
 .dc-test-report-tools { display:flex; gap:8px; padding:9px 12px; border-bottom:1px solid var(--border);
   background:var(--surface2); }
 .dc-test-report-tools input { flex:1; min-width:220px; }
@@ -324,6 +383,8 @@
   .dc-actions { margin:0; }
   .dc-field, .dc-field select, .dc-field input[type=search] { width:100%; }
   .dc-overlay { padding:8px; }
+  .dc-artifact-body { flex-direction:column; }
+  .dc-artifact-list { width:100%; max-height:180px; border-right:0; border-bottom:1px solid var(--border); }
   #dashRunTable { min-width:760px; } #dashPodTable { min-width:640px; }
 }
 </style>

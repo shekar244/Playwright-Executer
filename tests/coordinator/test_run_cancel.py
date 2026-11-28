@@ -1,8 +1,8 @@
 """Cancelling a run (POST /api/runs/{run_id}/cancel).
 
-Queued and running chunks become cancelled, finished chunks keep their results, a runner that is mid-chunk has its
-results refused with the 403 a runner already understands as "this pod no longer holds the chunk", and only the full
-token may cancel. Requests go through the real app over in-memory SQLite (pod_scope_helpers).
+Queued and running chunks become cancelled, finished chunks keep their results, and active runners receive a
+heartbeat cancellation. Late results are refused with 403, and only the full token may cancel.
+Requests go through the real app over in-memory SQLite (pod_scope_helpers).
 """
 import json
 
@@ -10,7 +10,7 @@ import pytest
 
 from coordinator import schemas
 from coordinator.db import TestChunkRecord
-from pod_scope_helpers import FULL_TOKEN, POD_TOKEN, RUN, call, chunk, chunk_row, run_record, seed
+from pod_scope_helpers import FULL_TOKEN, POD_TOKEN, RUN, call, chunk, chunk_row, run_record, runner_record, seed
 
 JSON = {"Content-Type": "application/json"}
 LEASE = "c0ffee00c0ffee00c0ffee00c0ffee00"
@@ -37,6 +37,7 @@ def test_a_queued_run_is_cancelled_and_says_so(grid):
     status, body = cancel(grid)
 
     assert status == 200 and body["cancelled_chunks"] == 2
+    assert body["shutdown_requested"] is True
     assert body["status"] == "cancelled" and body["chunks"] == {"total": 2, "pending": 0, "running": 0, "completed": 0, "cancelled": 2}
     assert chunk_row(grid.sessions, "c-1")[0] == chunk_row(grid.sessions, "c-2")[0] == "cancelled"
 
@@ -63,6 +64,39 @@ def test_a_running_chunk_is_cancelled_too_and_the_pod_that_runs_it_cannot_record
         assert db.get(TestChunkRecord, "c-1").results is None
 
 
+def test_a_cancelled_running_chunk_tells_its_pod_to_stop_on_heartbeat(grid):
+    seed(grid.sessions, run_record(), chunk("c-1", "running", LEASE), runner_record(chunk_id="c-1"))
+    cancel(grid)
+
+    assert call(grid.app, "POST", "/api/runners/w1/heartbeat", token=POD_TOKEN) == (
+        200, {"status": "ok", "cancelled_chunk": "c-1"},
+    )
+    assert chunk_row(grid.sessions, "c-1")[0] == "cancelled"
+    assert call(grid.app, "POST", "/api/runners/w1/exit", token=POD_TOKEN) == (200, {"status": "exited"})
+    assert call(grid.app, "POST", "/api/runners/w1/heartbeat", token=POD_TOKEN) == (200, {"status": "ok"})
+
+
+@pytest.mark.parametrize("status, assigned_runner", [
+    ("running", "w1"), ("completed", "w1"), ("pending", "w1"), ("cancelled", "another-pod"),
+])
+def test_a_heartbeat_never_stops_a_pod_for_a_chunk_it_is_not_running_and_cancelled(
+        grid, status, assigned_runner):
+    seed(grid.sessions, run_record(), chunk("c-1", status, LEASE, runner=assigned_runner),
+         runner_record(chunk_id="c-1"))
+
+    assert call(grid.app, "POST", "/api/runners/w1/heartbeat", token=POD_TOKEN) == (200, {"status": "ok"})
+
+
+def test_cancelling_one_run_does_not_stop_a_pod_executing_another_run(grid):
+    seed(grid.sessions, run_record(), chunk("c-1", "running", LEASE), runner_record(chunk_id="c-1"),
+         chunk("other-chunk", "running", LEASE, runner="w2", run_id="another-run"),
+         runner_record("w2", "other-chunk"))
+    cancel(grid)
+
+    assert call(grid.app, "POST", "/api/runners/w2/heartbeat", token=POD_TOKEN) == (200, {"status": "ok"})
+    assert chunk_row(grid.sessions, "other-chunk")[0] == "running"
+
+
 def test_a_chunk_without_a_lease_token_cannot_be_completed_after_a_cancel_either(grid):
     """A NULL token means "unprotected" to the token check, so the cancelled check has to come first."""
     seed(grid.sessions, run_record(), chunk("c-1", "running", None))
@@ -86,6 +120,7 @@ def test_a_completed_run_stays_completed(grid):
     status, body = cancel(grid)
 
     assert status == 200 and body["cancelled_chunks"] == 0 and body["status"] == "completed"
+    assert body["shutdown_requested"] is False
     assert chunk_row(grid.sessions, "c-1")[0] == "completed"
 
 

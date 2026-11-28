@@ -19,7 +19,8 @@ from coordinator.artifacts import ArtifactStore, Settings  # noqa: E402  (needs 
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     return Settings(code_dir=tmp_path / "code", test_data_dir=tmp_path / "test-data", allure_dir=tmp_path / "allure",
-                    report_dir=tmp_path / "reports", max_code_bytes=2000, max_allure_bytes=20000,
+                    playwright_dir=tmp_path / "playwright", report_dir=tmp_path / "reports",
+                    max_code_bytes=2000, max_allure_bytes=20000,
                     max_allure_unpacked_bytes=100000, max_allure_files=50, report_timeout_seconds=20)
 
 

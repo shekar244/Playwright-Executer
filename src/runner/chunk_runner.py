@@ -9,12 +9,18 @@ import math
 import os
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 
 DEFAULT_CHUNK_TIMEOUT_SECONDS = 1800.0
 KILL_GRACE_SECONDS = 3.0  # between SIGTERM and SIGKILL
 DRAIN_SECONDS = 5.0  # to collect the output once the group is dead
+CANCEL_POLL_SECONDS = 0.2
+
+
+class ChunkCancelled(Exception):
+    """The coordinator cancelled this chunk while the runner was executing it."""
 
 
 def chunk_timeout_seconds() -> float:
@@ -93,18 +99,35 @@ def _drain(proc: subprocess.Popen) -> tuple[str, str]:
         return _text(e.stdout), _text(e.stderr)
 
 
-def run_pytest(args: list[str], env: dict, cwd, timeout: float) -> PytestOutcome:
+def run_pytest(args: list[str], env: dict, cwd, timeout: float,
+               cancelled: threading.Event | None = None) -> PytestOutcome:
     """Run args, capture its output, and stop the whole process group after `timeout` seconds.
 
-    Raises OSError when the process cannot be started. Any other exception raised while it
-    runs (the runner's SIGTERM handler raises SystemExit) kills the group before propagating.
+    A cancellation raises ChunkCancelled after killing the group. Raises OSError when the process
+    cannot be started. Other exceptions (including the runner's SIGTERM) also kill the group.
     """
+    if cancelled is not None and cancelled.is_set():
+        raise ChunkCancelled
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                           encoding="utf-8", errors="replace", env=env, cwd=cwd,
                           start_new_session=True) as proc:
         try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-            return PytestOutcome(proc.returncode, stdout, stderr)
+            deadline = time.monotonic() + timeout
+            while True:
+                if cancelled is not None and cancelled.is_set():
+                    raise ChunkCancelled
+                wait = timeout if cancelled is None else min(
+                    CANCEL_POLL_SECONDS, max(0.0, deadline - time.monotonic()),
+                )
+                try:
+                    stdout, stderr = proc.communicate(timeout=wait)
+                except subprocess.TimeoutExpired:
+                    if cancelled is None or time.monotonic() >= deadline:
+                        raise
+                    continue
+                if cancelled is not None and cancelled.is_set():
+                    raise ChunkCancelled
+                return PytestOutcome(proc.returncode, stdout, stderr)
         except subprocess.TimeoutExpired:
             _stop_group(proc)
             stdout, stderr = _drain(proc)

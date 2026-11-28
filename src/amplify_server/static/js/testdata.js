@@ -1,6 +1,6 @@
 let _tdFiles = [];
 let _tdInitialized = false;
-let _tdSelectedSpace = 'repo';
+let _tdSelectedSpace = 'grid';
 let _tdSelectedFolder = '.';
 let _tdExpandedFolders = new Set(['.']);
 let _tdRootLabel = 'Repository root';
@@ -62,7 +62,9 @@ async function _tdLoad() {
       : 'Repository uploads stay in this worktree; Grid uses only committed repository files.';
   }
   document.querySelectorAll('[data-space]').forEach(button => {
-    button.classList.toggle('active', button.dataset.space === _tdSelectedSpace);
+    const selected = button.dataset.space === _tdSelectedSpace;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
   });
 
   const rows = document.getElementById('tdFileRows');
@@ -212,7 +214,7 @@ function initTestData() {
   if (refresh) refresh.onclick = _tdLoad;
   document.querySelectorAll('[data-space]').forEach(button => {
     button.onclick = () => {
-      _tdSelectedSpace = button.dataset.space || 'repo';
+      _tdSelectedSpace = button.dataset.space || 'grid';
       _tdSelectedFolder = '.';
       _tdExpandedFolders = new Set(['.']);
       _tdLoad();

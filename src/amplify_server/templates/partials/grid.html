@@ -12,6 +12,9 @@
   .grid-form { display:flex; flex-direction:column; gap:12px; }
   .grid-form .field { display:flex; flex-direction:column; gap:5px; }
   .grid-form select, .grid-form textarea { width:100%; }
+  .grid-args { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:8px 12px; }
+  .grid-args .grid-arg-choice { grid-column:1/-1; }
+  .grid-args .grid-arg-switch { min-width:0; }
   #gridTests { min-height:120px; resize:vertical; font-family:var(--mono); font-size:12px; padding:8px 10px;
     background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:var(--radius); }
   .grid-browsers { display:flex; flex-wrap:wrap; gap:6px; }
@@ -101,7 +104,7 @@
         <div class="dash-card-title" data-grid-collapse="newrun" title="Collapse / expand">New run</div>
         <div class="grid-form">
           <!-- Selectable pytest arguments configured in Admin → Grid (filled by _gridRenderArgs in grid.js). -->
-          <div id="gridArgs" style="display:contents;"></div>
+          <div id="gridArgs" class="grid-args"></div>
           <p class="grid-hint" id="gridEnvArg" style="margin-top:-6px;">Pod arguments: none</p>
           <div class="field">
             <label>Browsers <span class="hint">(each test runs once per browser)</span></label>

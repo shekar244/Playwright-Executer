@@ -130,4 +130,6 @@ def test_poll_passes_the_lease_token_to_the_test_data_preparation(
 
     runner.poll_and_execute()
 
-    assert seen[0][1] == {"test_data_chunk_id": CHUNK, "lease_token": TOKEN}
+    assert seen[0][1]["test_data_chunk_id"] == CHUNK
+    assert seen[0][1]["lease_token"] == TOKEN
+    assert seen[0][1]["playwright_dir"]

@@ -1,12 +1,9 @@
 """Reading Grid runs from the coordinator for the dashboard: the run list, and run details (cached).
 
-A run that is finished *and settled* never changes, so its detail is kept for the life of the process
-(bounded); a run still in flight, or finished a moment ago, is re-read every few seconds. Settled means no
-more Allure results can arrive: a pod uploads them just AFTER its chunk is reported completed, so for a short
-while a completed run still says has_allure=false (and has no report button). Such a run is settled once every
-chunk has its Allure results, or its newest chunk update is older than ALLURE_GRACE_SECONDS (a pod that never
-uploads — an old runner, a crash — must not make the run re-read forever). The cache is keyed by coordinator
-URL, so pointing Amplify at a different coordinator never shows the old one's runs.
+Runners upload Allure results and then Playwright artifacts after reporting a chunk as completed. Recently
+finished runs therefore use the short TTL throughout the upload grace period, even when Allure has arrived.
+Older runs use a longer, bounded TTL because artifacts can still be uploaded, deleted, or expire. The cache
+is keyed by coordinator URL, so pointing Amplify at a different coordinator never shows the old one's runs.
 """
 from __future__ import annotations
 
@@ -22,7 +19,8 @@ from amplify_server.server_secrets import load_grid_config
 
 LIST_LIMIT = GRID_LIST_LIMIT   # the coordinator's maximum
 LIVE_TTL_SECONDS = 3.0
-ALLURE_GRACE_SECONDS = 900        # how long after its last chunk update a finished run may still gain Allure results
+SETTLED_TTL_SECONDS = 60.0
+ALLURE_GRACE_SECONDS = 900        # finished runs can still gain Allure or Playwright artifacts during this time
 CACHE_MAX = 500
 _FETCH_THREADS = 8
 _FETCH_TIMEOUT = 8
@@ -50,11 +48,11 @@ def _finished(detail: dict) -> bool:
 
 
 def _settled(detail: dict, now: float | None = None) -> bool:
-    """A finished run whose Allure results can no longer arrive (see the module comment)."""
+    """Whether a finished run is past its initial artifact-upload period."""
     if not _finished(detail):
         return False
     chunks = dicts(detail.get("chunk_details"))
-    if chunks and all(c.get("has_allure") is True or c.get("status") == "cancelled" for c in chunks):   # a cancelled chunk uploads nothing
+    if chunks and all(c.get("status") == "cancelled" for c in chunks):
         return True
     stamps = [ms for ms in (iso_to_ms(c.get("updated_at")) for c in chunks) if ms is not None]
     newest = max(stamps) if stamps else iso_to_ms(detail.get("created_at"))
@@ -64,12 +62,12 @@ def _settled(detail: dict, now: float | None = None) -> bool:
 
 
 def get_run(run_id: str) -> tuple[dict | None, str | None]:
-    """(run detail, error). Settled runs come from the cache."""
+    """(run detail, error). Recent and older runs have different bounded cache lifetimes."""
     key = (load_grid_config()["coordinator_url"], run_id)
     now = time.monotonic()
     with _lock:
         hit = _cache.get(key)
-        if hit and (hit[2] or now - hit[0] < LIVE_TTL_SECONDS):
+        if hit and now - hit[0] < (SETTLED_TTL_SECONDS if hit[2] else LIVE_TTL_SECONDS):
             _cache.move_to_end(key)
             return hit[1], None
     data, code = coordinator_request("GET", f"/api/runs/{run_id}", timeout=_FETCH_TIMEOUT)

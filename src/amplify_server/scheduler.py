@@ -243,13 +243,36 @@ def public_job(row) -> dict:
     }
 
 
+def _job_for_viewer(row, viewer_id: int, owner_username: str) -> dict:
+    job = public_job(row)
+    is_owner = row["user_id"] == viewer_id
+    tests = job["config"].get("tests")
+    selection_count = len(tests) if isinstance(tests, list) else 0
+    if not is_owner:
+        calendar = job["calendar"]
+        hook = job["hook"]
+        job = {
+            "id": job["id"],
+            "name": job["name"],
+            "enabled": job["enabled"],
+            "calendar": {key: calendar.get(key) for key in ("enabled", "timezone", "weekdays", "times")},
+            "hook": {"enabled": hook["enabled"], "has_secret": hook["has_secret"]},
+            "next_run": job["next_run"],
+            "last_run_at": job["last_run_at"],
+        }
+    job.update(owner_username=owner_username, is_owner=is_owner, selection_count=selection_count)
+    return job
+
+
 def list_jobs(user_id: int) -> list[dict]:
     conn = get_db_connection()
     rows = conn.execute(
-        "SELECT * FROM scheduler_jobs WHERE user_id = ? ORDER BY updated_at DESC, id", (user_id,)
+        """SELECT j.*, u.username AS owner_username
+           FROM scheduler_jobs j JOIN users u ON u.id = j.user_id
+           ORDER BY j.updated_at DESC, j.id"""
     ).fetchall()
     conn.close()
-    return [public_job(row) for row in rows]
+    return [_job_for_viewer(row, user_id, row["owner_username"]) for row in rows]
 
 
 def get_job(job_id: str, user_id: int) -> dict | None:
@@ -278,7 +301,7 @@ def _insert_job(user, body: dict) -> tuple[dict, str | None]:
     conn.commit()
     row = conn.execute("SELECT * FROM scheduler_jobs WHERE id = ?", (job_id,)).fetchone()
     conn.close()
-    return public_job(row), raw_token
+    return _job_for_viewer(row, user.id, user.username), raw_token
 
 
 def create_job(user, body: dict) -> tuple[dict, str | None]:
@@ -286,32 +309,35 @@ def create_job(user, body: dict) -> tuple[dict, str | None]:
 
 
 def update_job(job_id: str, user, body: dict) -> tuple[dict, str | None]:
-    definition = validate_job(body, user)
     conn = get_db_connection()
-    current = conn.execute(
-        "SELECT * FROM scheduler_jobs WHERE id = ? AND user_id = ?", (job_id, user.id)
-    ).fetchone()
-    if not current:
+    try:
+        current = conn.execute(
+            "SELECT * FROM scheduler_jobs WHERE id = ? AND user_id = ?", (job_id, user.id)
+        ).fetchone()
+        if not current:
+            raise KeyError(job_id)
+        definition = validate_job(body, user)
+        raw_token = None
+        token_hash, token_hint = current["hook_token_hash"], current["hook_token_hint"]
+        if not definition["hook"]["enabled"]:
+            token_hash = token_hint = None
+        elif not token_hash:
+            raw_token, token_hash, token_hint = _new_hook()
+        cursor = conn.execute(
+            """UPDATE scheduler_jobs
+               SET name = ?, enabled = ?, definition = ?, hook_token_hash = ?, hook_token_hint = ?,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND user_id = ?""",
+            (definition["name"], int(definition["enabled"]), json.dumps(definition),
+             token_hash, token_hint, job_id, user.id),
+        )
+        if cursor.rowcount != 1:
+            raise KeyError(job_id)
+        row = conn.execute("SELECT * FROM scheduler_jobs WHERE id = ?", (job_id,)).fetchone()
+        conn.commit()
+    finally:
         conn.close()
-        raise KeyError(job_id)
-    raw_token = None
-    token_hash, token_hint = current["hook_token_hash"], current["hook_token_hint"]
-    if not definition["hook"]["enabled"]:
-        token_hash = token_hint = None
-    elif not token_hash:
-        raw_token, token_hash, token_hint = _new_hook()
-    conn.execute(
-        """UPDATE scheduler_jobs
-           SET name = ?, enabled = ?, definition = ?, hook_token_hash = ?, hook_token_hint = ?,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = ? AND user_id = ?""",
-        (definition["name"], int(definition["enabled"]), json.dumps(definition),
-         token_hash, token_hint, job_id, user.id),
-    )
-    conn.commit()
-    row = conn.execute("SELECT * FROM scheduler_jobs WHERE id = ?", (job_id,)).fetchone()
-    conn.close()
-    return public_job(row), raw_token
+    return _job_for_viewer(row, user.id, user.username), raw_token
 
 
 def delete_job(job_id: str, user_id: int) -> bool:
@@ -349,14 +375,29 @@ def list_executions(user_id: int, limit: int = 50) -> list[dict]:
     limit = max(1, min(int(limit), 200))
     conn = get_db_connection()
     rows = conn.execute(
-        """SELECT e.*, j.name AS job_name
+        """SELECT e.*, j.name AS job_name, j.user_id AS owner_id, u.username AS owner_username
            FROM scheduler_executions e
            JOIN scheduler_jobs j ON j.id = e.job_id
-           WHERE e.user_id = ?
-           ORDER BY e.created_at DESC LIMIT ?""", (user_id, limit)
+           JOIN users u ON u.id = j.user_id
+           ORDER BY e.created_at DESC LIMIT ?""", (limit,)
     ).fetchall()
     conn.close()
-    return [dict(row) for row in rows]
+    executions = []
+    for row in rows:
+        is_owner = row["owner_id"] == user_id
+        if is_owner:
+            execution = dict(row)
+            del execution["owner_id"]
+        else:
+            execution = {key: row[key] for key in (
+                "id", "job_id", "job_name", "owner_username", "trigger_type", "status",
+                "run_id", "run_status", "outcome", "notification_status", "created_at",
+            )}
+            execution["has_error"] = bool(row["error"])
+            execution["has_notification_error"] = bool(row["notification_error"])
+        execution["is_owner"] = is_owner
+        executions.append(execution)
+    return executions
 
 
 def hook_execution_status(execution_id: str) -> dict:

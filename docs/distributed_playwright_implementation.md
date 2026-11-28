@@ -670,8 +670,9 @@ A run can carry the code it tests and yields one Allure 3 report. The coordinato
 
 1. The client (Amplify) makes an immutable snapshot of a repo at a commit available, then creates the run with `repo` + `sha` (`POST /api/runs`, both or neither, else 422; the response echoes `repo` and `sha`, null when absent). Before packaging, the client checks that `GET /api/config` lists `code-delivery` under `features` (other capabilities include `allure-reports` and `allure-history`), so an older coordinator is detected instead of silently ignoring `repo`/`sha`. Delivery is either a directory `<GRID_CODE_ROOT>/<repo>/<sha>/` on a shared read-only volume, or a gzip tarball (git archive layout) uploaded with `PUT /api/code/{repo}/{sha}`. A separate per-user `<workspace>/grid_test_data` folder is never mixed into the repository archive: when it contains files, Amplify makes a bounded run-specific tar.gz, uploads it with `PUT /api/test-data/{reference}`, and adds the opaque reference to the run. The coordinator advertises `test-data-delivery`; an older coordinator is refused before data is packaged.
 2. `GET /api/runner/lease` returns `repo` and `sha` (null when the run has none), plus `has_test_data`. When true, the runner downloads `/api/chunks/{chunk_id}/test-data` with its pod token and the chunk's one-time lease token, verifies the SHA-256, safely extracts the archive to the fixed **`/tmp/grid_test_data`** path, and removes it after the chunk. Each chunk gets a fresh extraction, so modifications by one chunk cannot reach another. The runner then runs the leased tests from the code snapshot (volume first, else `GET /api/code/{repo}/{sha}`); no git, no pip on pods. A test repo chooses to pass `/tmp/grid_test_data` to its own pytest option; the runner does not rewrite pytest arguments.
-3. After submitting results the runner uploads its raw allure-results (tar.gz of the directory contents) to `PUT /api/chunks/{chunk_id}/allure`.
-4. `GET /api/runs/{run_id}/report` merges all chunk archives of the run and builds ONE single-file report with the npm CLI: `allure awesome <results> --output <out> --single-file --report-name <run_id> --history-path <persistent history> --config <work>/environments.config.mjs` (Allure 3 only; no Allure 2, no Java). The result is cached and served with an `ETag`. Raw results and HTML reports stay in the coordinator's persistent `/data` volume for the configured report retention; test history is separate from that retention.
+3. After submitting results the runner uploads its raw allure-results (tar.gz of the directory contents) to `PUT /api/chunks/{chunk_id}/allure`. It also sends a separate bounded bundle to `PUT /api/chunks/{chunk_id}/playwright` containing every `trace.zip`, `.webm`, or `.mp4` produced below an isolated per-chunk pytest output folder. The runner supplies that folder with pytest-playwright's `--output`; the admin still enables `--tracing on|retain-on-failure` and `--video on|retain-on-failure` through the normal pytest arguments, unchanged. Both uploads use the chunk's one-time lease token and are best-effort after the result was accepted.
+4. The Dashboard reads trace/video counts and total bytes from the run detail. Choose any matching run using **Select a run** in the Runs bar (even while the table is collapsed), or open the latest run from a Test reports row; runs remain viewable when they have no artifacts. Reset the dashboard filters if the run you want is not listed. Trace/video links appear only when files are present, including next to the latest run's test reports; they open the run's artifacts, not necessarily a trace for every test in the chunk. The visible dashboard refreshes recently completed Grid runs every 15 seconds for 15 minutes while uploads may arrive. Recent run details use a 3-second cache and older details a 60-second cache, so uploads, deletion by another server and retention cleanup become visible on refresh. Traces open in the self-hosted Playwright Trace Viewer (bundled by the pinned `playwright` Python package) and videos in an in-app player through one-hour signed artifact URLs; the full coordinator token never reaches a browser or the viewer. Amplify's `GET /api/dashboard/playwright/{run_id}` lists safe files, and only an admin may call `DELETE /api/dashboard/playwright/{run_id}` to remove just the Playwright artifacts (the run, Allure results and report remain). The coordinator equivalents are `GET /api/runs/{run_id}/playwright`, `GET /api/chunks/{chunk_id}/playwright/file?path=...`, and `DELETE /api/runs/{run_id}/playwright`; the runner upload advertises the `playwright-artifacts` feature.
+5. `GET /api/runs/{run_id}/report` merges all chunk archives of the run and builds ONE single-file report with the npm CLI: `allure awesome <results> --output <out> --single-file --report-name <run_id> --history-path <persistent history> --config <work>/environments.config.mjs` (Allure 3 only; no Allure 2, no Java). The result is cached and served with an `ETag`. Raw results, Playwright traces/videos and HTML reports stay in the coordinator's persistent `/data` volume for the configured retention; test history is separate from that retention.
    **History and export storage.** One JSONL history file is kept per Grid repository at `REPORT_DIR/history/<repo>/allure3-history.jsonl`, matching [Allure's history-file flow](https://allurereport.org/docs/how-it-works-history-files/). Each generated report reads previous entries and appends its run; regenerating a partial report replaces that same run's entry so one launch is not counted twice. The history directory is excluded from report retention cleanup. Generated single-file exports remain at `REPORT_DIR/<run>/<etag>.html`; Amplify downloads a per-run copy to `DATA_DIR/grid_reports/<run>/<etag>/report.html` (pruned after seven days). The coordinator copy is the durable source while within `ALLURE_RETENTION_DAYS`; the JSONL history survives report expiry. Reports have no public history link unless a persistent external report URL is introduced as Allure's `historyBaseUrl`. For a test to join its previous entries, it must keep a stable Allure `testCaseId` or `fullName` and stable parameters/environment across runs; `gridtest.allure_labels` supplies the browser label used by the report environment matcher.
 
    **Unauthenticated report sharing.** The dashboard's private in-app link remains session-bound. When it generates that link,
@@ -697,22 +698,33 @@ A run can carry the code it tests and yields one Allure 3 report. The coordinato
 | `GET /runs/{run_id}/report/info` | Cheap, never generates: `available`, `chunks_with_allure`, `chunks_total`, `cached`. |
 | `GET /runs/{run_id}/report` | `text/html`, `ETag`, `Cache-Control: no-store`, 304 on `If-None-Match`. 404 no Allure data, 503 CLI missing (or busy, with `Retry-After: 5`), 502 generation failed, 504 timeout. |
 | `GET /runs`, `/runs/{id}` | Runs carry `repo`/`sha`; `chunk_details[*].has_allure` says whether a chunk's archive exists. A run's `status` is `queued`, `running`, `completed` or `cancelled`; `chunks` counts `pending`, `running`, `completed` and `cancelled`. |
-| `POST /runs/{run_id}/cancel` | **Full token only** (a pod cannot cancel). Every `pending` or `running` chunk of the run becomes `cancelled`; finished chunks keep their results, so a partly done run ends as `cancelled` with its counts. Answers `cancelled_chunks` plus the run summary. 404 unknown run. Idempotent: a finished or already cancelled run is unchanged. A cancelled chunk is never leased again (KEDA's pending count drops and runners scale down). A runner that is mid-chunk finishes its pytest, and its `POST /results/submit` is then refused with **403** `This chunk's run was cancelled`: runners treat 403 on submit as "this pod no longer holds the chunk", drop the results and carry on (any other error would be retried and end the pod). The check precedes the lease-token check, because a chunk without a token would otherwise accept the write. |
+| `POST /runs/{run_id}/cancel` | **Full token only** (a pod cannot cancel). Every `pending` or `running` chunk of the run becomes `cancelled`; finished chunks keep their results, so a partly done run ends as `cancelled` with its counts. Answers `cancelled_chunks`, `shutdown_requested`, and the run summary. 404 unknown run. Idempotent: a finished or already cancelled run is unchanged. A cancelled chunk is never leased again (KEDA's pending count drops). Active runners receive their cancelled chunk id on their next heartbeat (every 5 seconds), kill the entire pytest process group including xdist processes and browsers, and exit cleanly without leasing another run or uploading cancelled results/artifacts. Heartbeat cancellation is limited to the pod's currently assigned cancelled chunk; a stale response cannot stop a different chunk. Late submissions remain refused with **403** `This chunk's run was cancelled`, before the lease-token check; legacy runners still drop these results and carry on. |
+| `POST /runners/{runner_id}/heartbeat` | **Pod token.** Keeps the runner alive and returns `{"status": "ok"}`. Adds `cancelled_chunk` only when that busy runner's assigned chunk is cancelled. An updated runner stops that chunk and exits; unknown, idle, completed and unrelated assignments receive no shutdown request. |
 | `DELETE /runs/{run_id}` | **Full token only**. Permanently deletes the run and its chunks, clears runner assignments for it, and removes that run's raw Allure and cached report directories. Amplify exposes this as an admin-only dashboard action; local runs remove only the selected entry from that admin's history. |
+
+If cancellation races with pytest finishing before its next heartbeat, the runner also recognizes the cancelled
+run's specific 403 result rejection and exits without leasing another run. Other stale-lease 403s still drop the
+results and carry on.
+
+Cancellation requires both the coordinator's `cancel-running` capability and updated runner images for every deployed
+browser. Updating only Amplify or the coordinator does not change an already-running old container. Local runners
+started with `--rm` are removed when they exit; Kubernetes/OpenShift pods become completed and are removed according
+to their Job retention/TTL settings. No pod-delete permission or database migration is required.
 
 **Environment variables** (all optional; defaults shown)
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `SUPPORTED_BROWSERS`, `DEFAULT_BROWSER` | all five, `edge` | Comma list of the browsers the coordinator accepts and offers (`edge`, `chrome`, `chromium`, `firefox`, `webkit`; unknown names are ignored), and the one a run gets when none is chosen. Limit it to browsers that have runner images: a run for any other waits in the queue forever. The local Docker stack sets both to `chromium`. |
-| `CODE_DIR` / `TEST_DATA_DIR` / `ALLURE_DIR` / `REPORT_DIR` | `/data/code` / `/data/test-data` / `/data/allure` / `/data/reports` | Stores, all on the coordinator-only `/data` volume. |
+| `CODE_DIR` / `TEST_DATA_DIR` / `ALLURE_DIR` / `PLAYWRIGHT_DIR` / `REPORT_DIR` | `/data/code` / `/data/test-data` / `/data/allure` / `/data/playwright` / `/data/reports` | Stores, all on the coordinator-only `/data` volume. |
 | `MAX_CODE_BYTES` | 104857600 | Largest code archive. |
 | `MAX_TEST_DATA_BYTES` / `MAX_TEST_DATA_UNPACKED_BYTES` / `MAX_TEST_DATA_FILES` | 104857600 / 1073741824 / 100000 | Limits for each packed and unpacked run-specific Grid test-data archive. |
 | `MAX_ALLURE_BYTES` | 52428800 | Largest per-chunk Allure archive. |
 | `MAX_ALLURE_UNPACKED_BYTES`, `MAX_ALLURE_FILES` | 524288000, 20000 | Unpack limits for a whole run's report. |
+| `MAX_PLAYWRIGHT_BYTES`, `MAX_PLAYWRIGHT_UNPACKED_BYTES`, `MAX_PLAYWRIGHT_FILES` | 209715200, 1073741824, 20000 | Limits for one chunk's compressed and safely extracted trace/video bundle. |
 | `ALLURE3_BIN` | `allure` | The Allure 3 CLI: a command, `npx` (= `npx allure`), or the npm bin folder (`echo $(npm config get prefix)/bin`). |
 | `REPORT_TIMEOUT_SECONDS`, `REPORT_CONCURRENCY` | 120, 1 | CLI timeout and wait-for-a-slot limit; at most this many generations at once. |
-| `CODE_RETENTION_DAYS`, `TEST_DATA_RETENTION_DAYS`, `ALLURE_RETENTION_DAYS` | 30, 30, 14 | Older code/test-data archives, or Allure archives and cached reports, are deleted (by mtime, swept hourly); reuse or a report build touches its files, so retention counts from last use. Deleting a run immediately removes its attached test-data archive as well. |
+| `CODE_RETENTION_DAYS`, `TEST_DATA_RETENTION_DAYS`, `ALLURE_RETENTION_DAYS`, `PLAYWRIGHT_RETENTION_DAYS` | 30, 30, 14, 14 | Older code/test-data archives, Allure/report artifacts, and Playwright traces/videos are deleted (by mtime, swept hourly); reuse or a report build touches its files, so retention counts from last use. Deleting a run immediately removes all of its coordinator artifacts, including the attached test-data archive. |
 
 **Extra pytest arguments** (Amplify's Admin Panel → Grid → *Pod pytest arguments*; chosen per run in the Grid tab)
 
@@ -725,9 +737,13 @@ An admin defines which pytest options a run passes to the pods and the values us
 
 **Grid Scheduler**
 
-The Scheduler tab stores reusable Grid configurations in Amplify's SQLite database, scoped to the signed-in user. A job
-contains its active repository path, selected pytest node ids, browsers, chunk size and the same per-run pytest argument
-selection as Grid → New run. It may have one or both trigger sources:
+The Scheduler tab shows every authenticated user a shared list of schedules and recent trigger summaries, with the
+creator's username beside **Run now**. Only the owner can edit or delete a schedule, run it manually, or rotate its hook;
+this restriction also applies to admins. Other users see its calendar and status, but not its repository path, test ids,
+pytest arguments, notification settings, hook token details or execution errors. The full configuration remains in
+Amplify's SQLite database and executions use the owner's workspace. A job contains its active repository path, selected
+pytest node ids, browsers, chunk size and the same per-run pytest argument selection as Grid → New run. It may have one
+or both trigger sources:
 
 - **Calendar:** one IANA time zone, any weekdays, and any number of `HH:MM` times. The background scheduler checks slots
   every five seconds with a two-minute recovery window. `scheduler_executions(job_id, trigger_key)` claims every calendar
@@ -749,7 +765,8 @@ four-thread pool, so multiple schedules at the same time can start independently
 are persisted and shown in the Scheduler tab: **Execution ID** identifies the Scheduler record returned by a hook,
 and **Grid run / report** opens the linked coordinator run in the Grid tab, where its report is available. This state is
 part of Amplify's `amplify-data` volume/PVC; runner and
-coordinator replicas do not own the schedule definitions.
+coordinator replicas do not own the schedule definitions. Database initialization adds the shared-history index
+automatically; no new table is required.
 
 Each schedule can enable an email completion notification with up to 50 recipients and a policy of **always**,
 **success only**, or **failure/cancelled only**. The Scheduler waits for the coordinator's run to become terminal before
@@ -760,8 +777,9 @@ environment and the password is masked in the Admin API. Email delivery is claim
 SMTP error is recorded without changing the actual test outcome. A schedule may set its own email report title; an empty
 title falls back to the schedule name. Notifications are multipart email: inline table-based HTML provides a status
 banner, environment, browser(s), result metrics, run details, executed test-case names and View/Download buttons; a
-plain-text alternative keeps the message readable in clients that do not render HTML. Test lists are bounded for email
-size, with the full names remaining available in the linked report.
+plain-text alternative keeps the message readable in clients that do not render HTML. Trigger and SMTP error details
+are shown only to the schedule owner. Test lists are bounded for email size, with the full names remaining available in
+the linked report.
 
 **Live view** (watching a pod's browser while its tests run; Amplify's Grid tab → **👁 Live**)
 

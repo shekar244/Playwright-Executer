@@ -41,13 +41,113 @@ def create(client, **overrides):
     return client.post("/api/scheduler/jobs", json=job_body(**overrides))
 
 
-def test_schedules_are_private_to_the_user_and_require_login(app, admin, user):
-    response = create(admin)
+def test_all_users_can_see_schedule_summaries_without_other_users_private_settings(app, admin, user):
+    response = create(
+        admin,
+        calendar={"enabled": True, "timezone": "UTC", "weekdays": [0], "times": ["09:00"]},
+        notifications={"email": {"enabled": True, "recipients": ["private@example.com"], "on": "always"}},
+        config={"tests": ["tests/private.py::test_private"], "repo_path": "/private/owner/repo",
+                "browsers": ["chromium"], "chunk_size": 3, "pytest_args": {}},
+    )
     assert response.status_code == 201
-    job_id = response.get_json()["job"]["id"]
-    assert user.get("/api/scheduler/jobs").get_json()["jobs"] == []
+    own = response.get_json()["job"]
+    token = response.get_json()["hook_token"]
+    assert own["owner_username"] == "boss" and own["is_owner"] is True
+    other = create(user, name="User schedule").get_json()["job"]
+
+    conn = get_db_connection()
+    conn.execute("UPDATE scheduler_jobs SET last_error = ? WHERE id = ?", ("private failure", own["id"]))
+    conn.commit()
+    conn.close()
+    admin_jobs = {job["id"]: job for job in admin.get("/api/scheduler/jobs").get_json()["jobs"]}
+    user_jobs = {job["id"]: job for job in user.get("/api/scheduler/jobs").get_json()["jobs"]}
+
+    assert set(admin_jobs) == set(user_jobs) == {own["id"], other["id"]}
+    assert admin_jobs[own["id"]]["config"]["repo_path"] == "/private/owner/repo"
+    assert admin_jobs[own["id"]]["notifications"]["email"]["recipients"] == ["private@example.com"]
+    assert admin_jobs[own["id"]]["last_error"] == "private failure"
+    assert user_jobs[other["id"]]["is_owner"] is True
+    shared = user_jobs[own["id"]]
+    assert shared["is_owner"] is False and shared["owner_username"] == "boss"
+    assert shared["calendar"]["times"] == ["09:00"] and shared["next_run"]
+    assert shared["selection_count"] == 1
+    assert shared["hook"] == {"enabled": True, "has_secret": True}
+    assert {"config", "notifications", "last_error"}.isdisjoint(shared)
+    assert all(value not in str(shared) for value in (
+        token, "/private/owner/repo", "tests/private.py", "private@example.com", "private failure",
+    ))
+    assert admin_jobs[other["id"]]["owner_username"] == "plain"
+    assert admin_jobs[other["id"]]["is_owner"] is False
+    assert "config" not in admin_jobs[other["id"]]
     assert app.test_client().get("/api/scheduler/jobs").status_code == 401
-    assert user.delete(f"/api/scheduler/jobs/{job_id}").status_code == 404
+
+
+def test_only_the_owner_can_edit_delete_run_or_rotate_a_schedule_even_for_admins(admin, user, monkeypatch):
+    boss = create(admin).get_json()
+    plain = create(user, name="User schedule").get_json()
+    submitted = []
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: submitted.append(execution_id))
+
+    for intruder, job in ((user, boss["job"]), (admin, plain["job"])):
+        base = f"/api/scheduler/jobs/{job['id']}"
+        assert intruder.put(base, json={"is_owner": True}).status_code == 404
+        assert intruder.put(base, json=job_body()).status_code == 404
+        assert intruder.post(f"{base}/run").status_code == 404
+        assert intruder.post(f"{base}/hook/rotate").status_code == 404
+        assert intruder.delete(base).status_code == 404
+    assert submitted == []
+    conn = get_db_connection()
+    assert conn.execute("SELECT COUNT(*) FROM scheduler_executions").fetchone()[0] == 0
+    conn.close()
+    assert scheduler._job_from_hook(boss["hook_token"])["id"] == boss["job"]["id"]
+    assert scheduler._job_from_hook(plain["hook_token"])["id"] == plain["job"]["id"]
+
+    for owner, result in ((admin, boss), (user, plain)):
+        base = f"/api/scheduler/jobs/{result['job']['id']}"
+        updated = owner.put(base, json=job_body(name="Updated by owner"))
+        assert updated.status_code == 200 and updated.get_json()["job"]["is_owner"] is True
+        assert owner.post(f"{base}/run").status_code == 202
+        rotated = owner.post(f"{base}/hook/rotate")
+        assert rotated.status_code == 200 and rotated.get_json()["hook_token"] != result["hook_token"]
+        assert owner.delete(base).status_code == 200
+    assert len(submitted) == 2
+
+
+def test_recent_triggers_are_shared_without_other_users_error_details_or_trigger_keys(app, admin, user):
+    boss_job = create(admin).get_json()["job"]
+    plain_job = create(user, name="User schedule").get_json()["job"]
+    boss_id = User.get_by_username("boss").id
+    plain_id = User.get_by_username("plain").id
+    conn = get_db_connection()
+    for execution_id, job_id, owner_id, created in (
+        ("boss-execution", boss_job["id"], boss_id, "2026-01-01T10:00:00+00:00"),
+        ("plain-execution", plain_job["id"], plain_id, "2026-01-02T10:00:00+00:00"),
+    ):
+        conn.execute(
+            """INSERT INTO scheduler_executions
+               (id, job_id, user_id, trigger_type, trigger_key, status, run_id, run_status,
+                error, notification_status, notification_error, created_at)
+               VALUES (?, ?, ?, 'manual', ?, 'failed', 'shared-grid-run', 'completed',
+                       'private run error', 'failed', 'private smtp error', ?)""",
+            (execution_id, job_id, owner_id, f"manual:private-{execution_id}", created),
+        )
+    conn.commit()
+    conn.close()
+
+    boss_history = {item["id"]: item for item in admin.get("/api/scheduler/executions").get_json()["executions"]}
+    plain_history = {item["id"]: item for item in user.get("/api/scheduler/executions").get_json()["executions"]}
+    assert set(boss_history) == set(plain_history) == {"boss-execution", "plain-execution"}
+    assert boss_history["boss-execution"]["error"] == "private run error"
+    assert plain_history["plain-execution"]["notification_error"] == "private smtp error"
+    for foreign, owner in ((boss_history["plain-execution"], "plain"), (plain_history["boss-execution"], "boss")):
+        assert foreign["owner_username"] == owner and foreign["is_owner"] is False
+        assert foreign["run_id"] == "shared-grid-run"
+        assert foreign["has_error"] is True and foreign["has_notification_error"] is True
+        assert {"error", "notification_error", "trigger_key", "user_id"}.isdisjoint(foreign)
+        assert "private" not in str(foreign)
+    limited = user.get("/api/scheduler/executions?limit=1").get_json()["executions"]
+    assert [item["id"] for item in limited] == ["plain-execution"]
+    assert app.test_client().get("/api/scheduler/executions").status_code == 401
 
 
 def test_users_get_only_non_secret_scheduler_email_status(admin):

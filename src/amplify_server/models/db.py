@@ -116,6 +116,10 @@ def init_db():
         ON scheduler_executions(user_id, created_at DESC)
     """)
     cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_scheduler_executions_recent
+        ON scheduler_executions(created_at DESC)
+    """)
+    cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_scheduler_executions_job
         ON scheduler_executions(job_id, created_at DESC)
     """)

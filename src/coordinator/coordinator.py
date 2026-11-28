@@ -216,6 +216,7 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
                 "updated_at": _iso(c.updated_at),
                 "results": _strip_logs(c.results),
                 "has_allure": artifacts.safe_name(c.chunk_id) in with_allure,
+                "playwright": store.playwright_summary(run_id, c.chunk_id),
             }
             for c in chunks
         ],
@@ -226,10 +227,9 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
 def cancel_run(run_id: str, db: Session = Depends(get_db)):
     """Stop a run: its queued and running chunks become cancelled; finished chunks keep their results.
 
-    A cancelled chunk is never leased again, so the queue (and KEDA's pending count) shrinks at once. A runner that is
-    already in the middle of a chunk finishes its pytest, but the results it then submits are refused with 403, which a
-    runner already treats as "this pod no longer holds the chunk": it drops them and carries on. Idempotent: cancelling
-    a finished or already cancelled run changes nothing. Full token only (a pod cannot cancel runs)."""
+    Active runners receive their cancelled chunk id on heartbeat and stop their processes before exiting.
+    Late results are still refused with 403. Idempotent: cancelling a finished or already cancelled run
+    changes nothing. Full token only (a pod cannot cancel runs)."""
     run = db.get(TestRunRecord, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found")
@@ -239,7 +239,8 @@ def cancel_run(run_id: str, db: Session = Depends(get_db)):
         .update({"status": "cancelled", "updated_at": _utcnow()}, synchronize_session=False)
     )
     db.commit()
-    return {"cancelled_chunks": cancelled, **summarize_runs(db, [run])[0]}
+    return {"cancelled_chunks": cancelled, "shutdown_requested": bool(cancelled),
+            **summarize_runs(db, [run])[0]}
 
 
 @api.delete("/runs/{run_id}")
@@ -266,6 +267,25 @@ def delete_run(run_id: str, db: Session = Depends(get_db)):
     return {"ok": True, "run_id": run_id, "deleted_chunks": deleted_chunks, "artifacts": removed}
 
 
+@api.get("/runs/{run_id}/playwright")
+def list_run_playwright(run_id: str, db: Session = Depends(get_db)):
+    run = db.get(TestRunRecord, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    chunks = db.query(TestChunkRecord).filter(TestChunkRecord.run_id == run_id).all()
+    return {
+        "run_id": run_id,
+        **store.playwright_run_summary(run_id, [(chunk.chunk_id, chunk.browser) for chunk in chunks]),
+    }
+
+
+@api.delete("/runs/{run_id}/playwright")
+def delete_run_playwright(run_id: str, db: Session = Depends(get_db)):
+    if db.get(TestRunRecord, run_id) is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return {"ok": True, "run_id": run_id, **store.delete_playwright(run_id)}
+
+
 @api.get("/chunks/{chunk_id}")
 def get_chunk(chunk_id: str, db: Session = Depends(get_db)):
     """Full chunk record including pytest stdout/stderr."""
@@ -277,6 +297,37 @@ def get_chunk(chunk_id: str, db: Session = Depends(get_db)):
         "status": c.status, "tests": c.tests,
         "assigned_runner": c.assigned_runner, "results": c.results,
     }
+
+
+@api.get("/chunks/{chunk_id}/playwright")
+def get_chunk_playwright(chunk_id: str, db: Session = Depends(get_db)):
+    chunk = db.get(TestChunkRecord, chunk_id)
+    if chunk is None:
+        raise HTTPException(status_code=404, detail="Chunk ID not found")
+    return {
+        "run_id": chunk.run_id,
+        "chunk_id": chunk.chunk_id,
+        "browser": chunk.browser,
+        **store.playwright_summary(chunk.run_id, chunk.chunk_id),
+    }
+
+
+@api.get("/chunks/{chunk_id}/playwright/file")
+def get_chunk_playwright_file(chunk_id: str, path: str = Query(...), db: Session = Depends(get_db)):
+    chunk = db.get(TestChunkRecord, chunk_id)
+    if chunk is None:
+        raise HTTPException(status_code=404, detail="Chunk ID not found")
+    found = store.playwright_file(chunk.run_id, chunk.chunk_id, path)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Playwright artifact not found")
+    file_path, kind = found
+    media_type = "application/zip" if kind == "trace" else (
+        "video/webm" if file_path.suffix.lower() == ".webm" else "video/mp4"
+    )
+    return FileResponse(
+        file_path, media_type=media_type, filename=file_path.name,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @pod_api.get("/runner/lease")
@@ -320,12 +371,17 @@ def release_chunk(chunk_id: str, runner_id: str, db: Session = Depends(get_db),
 @pod_api.post("/runners/{runner_id}/heartbeat")
 def runner_heartbeat(runner_id: str, db: Session = Depends(get_db)):
     runner = db.get(RunnerRecord, runner_id)
+    cancelled_chunk = None
     if runner is None:
         touch_runner(db, runner_id, "idle")
     else:
         runner.last_seen = _utcnow()
+        if runner.status == "busy" and runner.current_chunk:
+            chunk = db.get(TestChunkRecord, runner.current_chunk)
+            if chunk and chunk.status == "cancelled" and chunk.assigned_runner == runner_id:
+                cancelled_chunk = chunk.chunk_id
     db.commit()
-    return {"status": "ok"}
+    return {"status": "ok", **({"cancelled_chunk": cancelled_chunk} if cancelled_chunk else {})}
 
 
 @pod_api.post("/runners/{runner_id}/exit")
@@ -510,6 +566,22 @@ async def put_chunk_allure(chunk_id: str, request: Request,
         raise HTTPException(status_code=409, detail="Chunk has not completed yet")
     size = await store.put_allure(state[1], chunk_id, request.stream(), request.headers.get("content-length"))
     return {"status": "stored", "bytes": size}
+
+
+@pod_api.put("/chunks/{chunk_id}/playwright")
+async def put_chunk_playwright(chunk_id: str, request: Request,
+                               x_lease_token: Optional[str] = Header(default=None)):
+    """Store a pod's bounded pytest-playwright trace/video output for a completed chunk."""
+    state = await run_in_threadpool(_chunk_state, chunk_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Chunk ID not found")
+    require_lease_token(state[2], x_lease_token)
+    if state[0] != "completed":
+        raise HTTPException(status_code=409, detail="Chunk has not completed yet")
+    summary = await store.put_playwright(
+        state[1], chunk_id, request.stream(), request.headers.get("content-length")
+    )
+    return {"status": "stored", **summary}
 
 
 @api.get("/runs/{run_id}/report/info")

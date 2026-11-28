@@ -121,6 +121,23 @@ def test_a_finished_grid_chunk_carries_its_pod_and_per_test_results():
     assert [t["outcome"] for t in ch["tests"]] == ["passed", "passed", "failed"] and ch["tests"][0]["duration_s"] == 1.5
 
 
+def test_grid_playwright_trace_and_video_counts_roll_up_to_the_run_and_detail():
+    raw_chunk = chunk("chromium", "pw-chromium-1", passed=1)
+    raw_chunk["playwright"] = {
+        "trace_count": 1, "video_count": 2, "bytes": 42_000,
+    }
+    run = c.normalize_grid_run(grid("r1", chunks=[raw_chunk]))
+
+    summary = c.summarize_run(run)
+    assert (summary["trace_count"], summary["video_count"], summary["playwright_bytes"]) == (
+        1, 2, 42_000,
+    )
+    detail = c.build_run_detail(run, c.Filters())
+    assert detail["chunks"][0]["trace_count"] == 1
+    assert detail["chunks"][0]["video_count"] == 2
+    assert detail["chunks"][0]["playwright_bytes"] == 42_000
+
+
 def test_a_queued_chunk_has_no_outcomes_yet_and_counts_as_zero():
     run = c.normalize_grid_run(grid("r1", chunks=[chunk("edge", "", status="pending", tests=["a", "b"])]))
     ch = run["chunks"][0]
@@ -555,6 +572,28 @@ def test_test_report_rows_group_same_test_across_runs_and_browsers():
     assert edge["browsers"] == ["chromium", "edge", "firefox"]
     assert edge["last_run_id"].startswith("local-") and edge["has_report"] is True
     assert len(edge["run_reports"]) == 1
+
+
+def test_test_reports_show_artifacts_from_the_latest_matching_grid_run():
+    first_chunk = chunk("chromium", "pw-1")
+    first_chunk["playwright"] = {"trace_count": 1, "video_count": 0, "bytes": 100}
+    second_chunk = chunk("firefox", "pw-2")
+    second_chunk["playwright"] = {"trace_count": 0, "video_count": 1, "bytes": 200}
+    latest = grid("new", ago=HOUR, chunks=[first_chunk, second_chunk])
+    earlier = grid("old", ago=2 * HOUR, chunks=[chunk("edge", "pw-3")])
+
+    row = overview([earlier, latest])["test_reports"][0]
+    assert row["last_run_id"] == "new"
+    assert (row["last_trace_count"], row["last_video_count"]) == (1, 1)
+
+    filtered = overview([earlier, latest], pod="pw-1")["test_reports"][0]
+    assert (filtered["last_trace_count"], filtered["last_video_count"]) == (1, 0)
+
+    newest_local = local(HOUR // 2, passed=1)
+    newest_local["tests"][0]["fullName"] = "tests/t.py::t0"
+    row = overview([latest], [newest_local])["test_reports"][0]
+    assert row["last_source"] == "local"
+    assert (row["last_trace_count"], row["last_video_count"]) == (0, 0)
 
 
 def test_overview_includes_the_searchable_test_report_index():

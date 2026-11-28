@@ -11,7 +11,7 @@ metadata:
 parameters:
 - name: REGISTRY
   description: Image registry (and optional repo path) the runner images are pulled from
-  value: artifactory.lipstack.sephoraus.com:443
+  value: artifactory.lipstack.orgnameus.com:443
 - name: BROWSER
   description: Browser this runner runs (edge, chrome, chromium, firefox, webkit)
   value: edge

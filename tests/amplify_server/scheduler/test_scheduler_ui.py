@@ -27,6 +27,7 @@ def test_scheduler_ui_contains_weekdays_multiple_times_tests_and_external_inputs
         'id="schedHookEnabled"', 'id="schedHookInputs"', 'id="schedExecutionBody"',
         'id="schedEmailEnabled"', 'id="schedEmailRecipients"', 'id="schedEmailOn"',
         'id="schedEmailReportName"', 'id="schedArgsHint"',
+        'id="schedEditorOwner"', 'id="schedSharedCard" hidden', 'id="schedSharedOwner"',
         '<th>Execution ID</th>', '<th>Grid run / report</th>',
     ):
         assert marker in body
@@ -39,6 +40,7 @@ def test_scheduler_ui_contains_weekdays_multiple_times_tests_and_external_inputs
     assert "run.dataset.schedRunNow = job.id;" in script
     assert "_sRunJob(run.dataset.schedRunNow, run);" in script
     assert ".sched-item-actions .btn-sm" in body
+    assert ".sched-editor-card[hidden] { display:none; }" in body
     assert ".sched-args { display:flex; flex-wrap:wrap;" in body
     assert ".sched-arg-choice select { box-sizing:border-box; max-width:100%; }" in body
 

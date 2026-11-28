@@ -1,4 +1,4 @@
-// Grid Scheduler: persisted per-user calendars, selected tests, and pipeline hooks.
+// Grid Scheduler: shared schedule summaries with owner-managed configuration and hooks.
 'use strict';
 
 const _S_DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -30,9 +30,11 @@ async function _sFetch(url, options) {
 }
 
 function _sMessage(text, kind = '') {
-  const el = _sEl('schedMessage');
-  el.textContent = text || '';
-  el.className = `sched-message${kind ? ` ${kind}` : ''}`;
+  ['schedMessage', 'schedSharedMessage'].forEach(id => {
+    const el = _sEl(id);
+    el.textContent = text || '';
+    el.className = `sched-message${kind ? ` ${kind}` : ''}`;
+  });
 }
 
 function _sRepoPath() {
@@ -440,8 +442,36 @@ function _sShowHookCredentials(path, token) {
   _sRenderHookPayload();
 }
 
+function _sRenderSharedJob(job) {
+  const calendar = job.calendar || {};
+  const days = _sList(calendar.weekdays).map(day => _S_DAY_NAMES[day]).filter(Boolean).join(', ');
+  const times = _sList(calendar.times).join(', ');
+  _sEl('schedSharedTitle').textContent = job.name;
+  _sEl('schedSharedOwner').textContent = job.owner_username;
+  _sEl('schedSharedStatus').textContent = job.enabled ? 'ON' : 'OFF';
+  _sEl('schedSharedStatus').className = `sched-badge${job.enabled ? ' on' : ''}`;
+  _sEl('schedSharedCalendar').textContent = calendar.enabled
+    ? `${days || 'No days'} · ${times || 'No times'} · ${calendar.timezone || 'UTC'}`
+    : 'Disabled';
+  _sEl('schedSharedHook').textContent = job.hook?.enabled ? 'Enabled' : 'Disabled';
+  _sEl('schedSharedSelections').textContent = String(job.selection_count);
+  _sEl('schedSharedNext').textContent = job.next_run ? _sFormatDate(job.next_run) : 'None';
+  _sEl('schedSharedLast').textContent = job.last_run_at ? _sFormatDate(job.last_run_at) : 'Not run yet';
+}
+
 function _sSetEditor(job = null) {
   _sEditingId = job?.id || null;
+  const readOnly = !!job && job.is_owner !== true;
+  _sEl('schedEditorCard').hidden = readOnly;
+  _sEl('schedSharedCard').hidden = !readOnly;
+  if (readOnly) {
+    _sShowHookCredentials();
+    _sRenderHookPayload();
+    _sRenderSharedJob(job);
+    _sMessage('');
+    _sRenderList();
+    return;
+  }
   _sDays = new Set(job?.calendar?.weekdays?.length ? job.calendar.weekdays : [0, 1, 2, 3, 4]);
   _sTimes = _sList(job?.calendar?.times).length ? [...job.calendar.times] : ['09:00'];
   _sSelectedTests.clear();
@@ -467,6 +497,7 @@ function _sSetEditor(job = null) {
   _sEl('schedManualTests').value = '';
   _sEl('schedDelete').disabled = !job;
   _sEl('schedRunNow').disabled = !job;
+  _sEl('schedEditorOwner').textContent = job ? `Scheduled by ${job.owner_username}` : '';
   _sEl('schedHookHint').textContent = job?.hook?.has_secret
     ? `Current token ${job.hook.token_hint || 'is hidden'}. Rotate to reveal a new token.`
     : 'Save the schedule to create its secret hook.';
@@ -526,7 +557,7 @@ function _sRenderList() {
     button.type = 'button';
     button.className = 'sched-item-select';
     button.dataset.schedJob = job.id;
-    button.title = `Edit ${job.name}`;
+    button.title = `${job.is_owner ? 'Edit' : 'View'} ${job.name}`;
     const name = document.createElement('div');
     name.className = 'sched-item-name';
     const state = document.createElement('span');
@@ -553,18 +584,22 @@ function _sRenderList() {
     const sub = document.createElement('div');
     sub.className = 'sched-item-sub';
     sub.textContent = job.next_run
-      ? `Next ${_sFormatDate(job.next_run)} · ${_sList(job.config?.tests).length} selections`
+      ? `Next ${_sFormatDate(job.next_run)} · ${job.selection_count} selections`
       : `${job.last_run_at ? `Last run ${_sRelative(job.last_run_at)}` : 'Ready for a manual or external run'}`;
     button.append(name, meta, sub);
     const actions = document.createElement('div');
     actions.className = 'sched-item-actions';
+    const owner = document.createElement('span');
+    owner.className = 'sched-owner';
+    owner.textContent = `Scheduled by ${job.owner_username}`;
     const run = document.createElement('button');
     run.type = 'button';
     run.className = 'btn btn-sm';
     run.dataset.schedRunNow = job.id;
     run.textContent = 'Run now';
-    run.title = `Queue ${job.name} immediately`;
-    actions.append(run);
+    run.disabled = job.is_owner !== true;
+    run.title = run.disabled ? 'Only the schedule owner can run it' : `Queue ${job.name} immediately`;
+    actions.append(owner, run);
     card.append(button, actions);
     root.append(card);
   });
@@ -587,12 +622,17 @@ function _sRenderExecutions() {
   }
   _sExecutions.forEach(item => {
     const tr = document.createElement('tr');
-    const values = [item.job_name, item.trigger_type];
-    values.forEach(value => {
-      const td = document.createElement('td');
-      td.textContent = value || '—';
-      tr.append(td);
-    });
+    const schedule = document.createElement('td');
+    const jobName = document.createElement('div');
+    jobName.textContent = item.job_name || '—';
+    const owner = document.createElement('div');
+    owner.className = 'sched-owner';
+    owner.textContent = `Scheduled by ${item.owner_username}`;
+    schedule.append(jobName, owner);
+    tr.append(schedule);
+    const trigger = document.createElement('td');
+    trigger.textContent = item.trigger_type || '—';
+    tr.append(trigger);
     const execution = document.createElement('td');
     const executionId = document.createElement('span');
     executionId.className = 'dmono';
@@ -637,11 +677,13 @@ function _sRenderExecutions() {
     const emailBadge = document.createElement('span');
     emailBadge.className = `sched-status ${emailState === 'sent' ? 'completed' : emailState === 'failed' ? 'failed' : 'queued'}`;
     emailBadge.textContent = emailState === 'not_requested' ? '—' : emailState;
-    emailBadge.title = item.notification_error || '';
+    emailBadge.title = item.notification_error || (item.has_notification_error
+      ? 'Only the schedule owner can view email error details' : '');
     email.append(emailBadge);
     tr.append(email);
     const error = document.createElement('td');
-    error.textContent = item.error || '—';
+    error.textContent = item.error || (item.has_error
+      ? 'Details available to the owner' : '—');
     error.title = item.error || '';
     tr.append(error);
     body.append(tr);
@@ -659,6 +701,11 @@ async function _sRefreshData(keepEditor = true) {
   _sRenderList();
   _sRenderExecutions();
   if (!keepEditor && !_sEditingId && _sJobs.length) _sSetEditor(_sJobs[0]);
+  else if (_sEditingId && !_sEl('schedSharedCard').hidden) {
+    const job = _sJobs.find(item => item.id === _sEditingId);
+    if (job) _sRenderSharedJob(job);
+    else _sSetEditor();
+  }
 }
 
 async function loadScheduler() {
@@ -732,6 +779,8 @@ async function _sSave() {
 
 async function _sRunJob(jobId, button = null) {
   if (!jobId) { _sMessage('Save the schedule before running it.', 'err'); return; }
+  const job = _sJobs.find(item => item.id === jobId);
+  if (!job || job.is_owner !== true) { _sMessage('Only the schedule owner can run it.', 'err'); return; }
   const label = button?.textContent || '';
   if (button) {
     button.disabled = true;
@@ -741,7 +790,7 @@ async function _sRunJob(jobId, button = null) {
   try {
     const data = await _sFetch(`/api/scheduler/jobs/${encodeURIComponent(jobId)}/run`, { method: 'POST' });
     _sMessage(`Queued execution ${data.execution_id}`, 'ok');
-    setTimeout(() => _sRefreshData(true).catch(() => {}), 500);
+    setTimeout(() => _sRefreshData(true).catch(error => _sMessage(error.message, 'err')), 500);
   } catch (error) {
     _sMessage(error.message, 'err');
   } finally {

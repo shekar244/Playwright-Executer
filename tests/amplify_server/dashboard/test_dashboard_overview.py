@@ -5,6 +5,7 @@ import os
 import io
 import time
 import zipfile
+from copy import deepcopy
 from datetime import datetime, timezone
 
 import jwt
@@ -185,14 +186,58 @@ def test_each_user_sees_only_their_own_local_runs(admin, user, coordinator):
 
 
 def test_finished_runs_are_read_from_the_coordinator_once(admin, coordinator, monkeypatch):
-    monkeypatch.setattr(grid_data, "LIVE_TTL_SECONDS", 0)       # so only a settled run (all Allure results in) skips re-reading
+    monkeypatch.setattr(grid_data, "LIVE_TTL_SECONDS", 0)
     finished = grid_run()
     for c in finished["chunk_details"]:
         c["has_allure"] = True
+        c["updated_at"] = iso(NOW - (grid_data.ALLURE_GRACE_SECONDS + 10) * 1000)
     coordinator["add"](finished)
     for _ in range(3):
         admin.get("/api/dashboard/overview")
     assert coordinator["detail_calls"] == ["run-1"] and coordinator["list_calls"] == 3
+
+
+def test_a_completed_run_shows_traces_uploaded_after_its_allure_results(admin, coordinator, monkeypatch):
+    monkeypatch.setattr(grid_data, "LIVE_TTL_SECONDS", 0)
+    finished = grid_run(chunks=[chunk("chromium", "pw-1")])
+    finished["chunk_details"][0].update(
+        has_allure=True,
+        playwright={"trace_count": 0, "video_count": 0, "bytes": 0},
+    )
+    coordinator["add"](finished)
+    assert admin.get("/api/dashboard/overview").get_json()["runs"][0]["trace_count"] == 0
+
+    uploaded = deepcopy(finished)
+    uploaded["chunk_details"][0]["playwright"] = {
+        "trace_count": 1, "video_count": 1, "bytes": 42_000,
+    }
+    coordinator["add"](uploaded)
+
+    run = admin.get("/api/dashboard/overview").get_json()["runs"][0]
+    assert (run["trace_count"], run["video_count"], run["playwright_bytes"]) == (1, 1, 42_000)
+
+
+def test_a_cached_finished_run_eventually_reflects_artifact_removal(admin, coordinator, monkeypatch):
+    monkeypatch.setattr(grid_data, "SETTLED_TTL_SECONDS", 5)
+    clock = [1000.0]
+    monkeypatch.setattr(grid_data.time, "monotonic", lambda: clock[0])
+    finished = grid_run(chunks=[chunk("chromium", "pw-1")])
+    finished["chunk_details"][0].update(
+        has_allure=True,
+        updated_at=iso(NOW - 1_000_000),
+        playwright={"trace_count": 1, "video_count": 0, "bytes": 100},
+    )
+    coordinator["add"](finished)
+    assert admin.get("/api/dashboard/overview").get_json()["runs"][0]["trace_count"] == 1
+
+    removed = deepcopy(finished)
+    removed["chunk_details"][0]["playwright"] = {
+        "trace_count": 0, "video_count": 0, "bytes": 0,
+    }
+    coordinator["add"](removed)
+    clock[0] += 6
+
+    assert admin.get("/api/dashboard/overview").get_json()["runs"][0]["trace_count"] == 0
 
 
 def test_a_run_still_in_flight_is_read_again(admin, coordinator, monkeypatch):

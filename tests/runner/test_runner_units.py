@@ -227,3 +227,70 @@ def test_publish_allure_with_nothing_to_send_is_quiet(runner, coordinator, tmp_p
     runner.publish_allure("c1", str(tmp_path / "does-not-exist"))
 
     assert coordinator.requests == []
+
+
+# ----------------------------------------------------------- Playwright artifacts
+
+def _playwright_dir(tmp_path):
+    root = tmp_path / "playwright"
+    (root / "tests-test_login.py-test_opens").mkdir(parents=True)
+    (root / "tests-test_login.py-test_opens" / "trace.zip").write_bytes(b"trace-data")
+    (root / "tests-test_login.py-test_opens" / "video.webm").write_bytes(b"video-data")
+    (root / "tests-test_login.py-test_opens" / "screenshot.png").write_bytes(b"ignored")
+    return root
+
+
+def test_snapshot_pytest_args_direct_playwright_output_to_the_isolated_folder(runner):
+    args = runner.build_pytest_args(
+        ["tests/test_a.py::test_a"],
+        snapshot=True,
+        extra=["--tracing=on", "--video=on"],
+        output_dir="/tmp/chunk-output",
+    )
+
+    assert args[-5:] == [
+        "--tracing=on", "--video=on", "--output=/tmp/chunk-output", "--",
+        "tests/test_a.py::test_a",
+    ]
+    assert args[-1] == "tests/test_a.py::test_a"
+
+
+def test_pack_playwright_archives_only_traces_and_videos(runner, tmp_path):
+    root = _playwright_dir(tmp_path)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("do not upload")
+    (root / "trace-link.zip").symlink_to(secret)
+
+    names = set(_members(runner.pack_playwright(str(root), 10_000)))
+
+    assert names == {
+        "tests-test_login.py-test_opens/trace.zip",
+        "tests-test_login.py-test_opens/video.webm",
+    }
+
+
+def test_pack_playwright_refuses_an_archive_over_the_cap(runner, tmp_path, capsys):
+    root = _playwright_dir(tmp_path)
+    (root / "large.webm").write_bytes(os.urandom(20_000))
+
+    assert runner.pack_playwright(str(root), 5_000) is None
+    assert "skipping the upload" in capsys.readouterr().out
+
+
+def test_upload_playwright_uses_the_chunk_endpoint_and_lease_token(runner, coordinator):
+    assert runner.upload_playwright("c-1", b"trace-bundle", lease_token="lease-abc") is True
+
+    (method, path, headers, body), = coordinator.requests
+    assert (method, path) == ("PUT", "/api/chunks/c-1/playwright")
+    assert headers["X-Lease-Token"] == "lease-abc"
+    assert headers["Content-Type"] == "application/gzip"
+    assert body == b"trace-bundle"
+
+
+def test_publish_playwright_only_uploads_when_files_exist(runner, coordinator, tmp_path):
+    root = _playwright_dir(tmp_path)
+    runner.publish_playwright("c-1", str(root))
+    assert [event[0] for event in coordinator.events] == ["playwright"]
+    coordinator.events.clear()
+    runner.publish_playwright("c-2", str(tmp_path / "empty"))
+    assert coordinator.events == []

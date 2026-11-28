@@ -1,4 +1,4 @@
-"""The Grid tab and the dashboard render data that a pod's test code, the coordinator or a git folder name can
+"""The Grid tab, dashboard and Scheduler render data that a pod's test code, the coordinator or a user can
 shape. Stored XSS there would run in an Amplify session (an admin's can reach the Executor), so the real
 rendering code is fed hostile data and its HTML is audited. Needs node; skipped without it. The same scenario
 was also checked in a real browser (see the fix report)."""

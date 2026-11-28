@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import webbrowser
+import importlib.util
 from pathlib import Path
 
 from flask import Flask, render_template, send_from_directory, request, redirect, g
@@ -75,7 +76,9 @@ def before_request():
     public_routes = {"/login", "/register", "/api/auth/register", "/api/auth/login", "/api/admin/bootstrap"}
     public_report = request.path.startswith("/shared-report/")
     public_branding = request.path in ("/branding/logo", "/api/branding")
-    if public_report or public_branding:
+    public_playwright = request.path.startswith("/playwright-artifact/")
+    public_trace_viewer = request.path.startswith("/trace-viewer/")
+    if public_report or public_branding or public_playwright or public_trace_viewer:
         return
     if request.path not in public_routes and not request.path.startswith("/static"):
         token = request.cookies.get("access_token")
@@ -125,6 +128,39 @@ def admin_page():
 @app.route("/static/<path:path>")
 def static_files(path):
     return send_from_directory(_PKG / "static", path)
+
+
+def _trace_viewer_root():
+    spec = importlib.util.find_spec("playwright")
+    if spec is None or spec.origin is None:
+        return None
+    root = (Path(spec.origin).resolve().parent / "driver" / "package" / "lib"
+            / "vite" / "traceViewer")
+    return root if root.is_dir() else None
+
+
+@app.route("/trace-viewer/ping")
+def trace_viewer_ping():
+    return "", 200
+
+
+@app.route("/trace-viewer/")
+@app.route("/trace-viewer/<path:path>")
+def trace_viewer_assets(path="index.html"):
+    root = _trace_viewer_root()
+    if root is None:
+        return "Playwright Trace Viewer is unavailable.", 503
+    response = send_from_directory(root, path, max_age=3600)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
+        "media-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; "
+        "frame-ancestors 'self'"
+    )
+    return response
 
 
 # ── Hostname / port setup ──────────────────────────────────────────────────────

@@ -209,12 +209,13 @@ def test_a_cancelled_run_is_finished_and_settled_at_once_so_it_is_cached():
     assert grid_data._finished(cancelled) and grid_data._settled(cancelled)
 
 
-def test_a_cancelled_run_with_finished_chunks_waits_only_for_their_allure_results():
+def test_a_cancelled_run_with_finished_chunks_can_still_gain_artifacts():
     partly = detail(["completed", "cancelled"], status="cancelled")
 
     assert grid_data._finished(partly) and not grid_data._settled(partly, now=1.8e9 - 10_000_000)      # inside the grace period
     partly["chunk_details"][0]["has_allure"] = True
-    assert grid_data._settled(partly)
+    assert not grid_data._settled(partly, now=1.8e9 - 10_000_000)
+    assert grid_data._settled(partly, now=1.8e9)
 
 
 def test_a_queued_run_is_not_finished():

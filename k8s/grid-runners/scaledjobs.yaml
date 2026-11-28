@@ -42,7 +42,7 @@ spec:
         automountServiceAccountToken: false   # runners never call the Kubernetes API
         terminationGracePeriodSeconds: 60   # on SIGTERM the runner requeues its chunk and reports exit
         # imagePullSecrets:
-        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.sephoraus.com:443
+        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.orgnameus.com:443
         # Dedicated browser node pool (optional):
         # nodeSelector:
         #   workload: playwright
@@ -58,7 +58,7 @@ spec:
             type: RuntimeDefault
         containers:
         - name: runner
-          image: artifactory.lipstack.sephoraus.com:443/playwright-runner-edge:latest
+          image: artifactory.lipstack.orgnameus.com:443/playwright-runner-edge:latest
           env:
           - name: BROWSER
             value: edge
@@ -151,7 +151,7 @@ spec:
         automountServiceAccountToken: false   # runners never call the Kubernetes API
         terminationGracePeriodSeconds: 60   # on SIGTERM the runner requeues its chunk and reports exit
         # imagePullSecrets:
-        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.sephoraus.com:443
+        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.orgnameus.com:443
         # Dedicated browser node pool (optional):
         # nodeSelector:
         #   workload: playwright
@@ -167,7 +167,7 @@ spec:
             type: RuntimeDefault
         containers:
         - name: runner
-          image: artifactory.lipstack.sephoraus.com:443/playwright-runner-chrome:latest
+          image: artifactory.lipstack.orgnameus.com:443/playwright-runner-chrome:latest
           env:
           - name: BROWSER
             value: chrome
@@ -260,7 +260,7 @@ spec:
         automountServiceAccountToken: false   # runners never call the Kubernetes API
         terminationGracePeriodSeconds: 60   # on SIGTERM the runner requeues its chunk and reports exit
         # imagePullSecrets:
-        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.sephoraus.com:443
+        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.orgnameus.com:443
         # Dedicated browser node pool (optional):
         # nodeSelector:
         #   workload: playwright
@@ -276,7 +276,7 @@ spec:
             type: RuntimeDefault
         containers:
         - name: runner
-          image: artifactory.lipstack.sephoraus.com:443/playwright-runner-chromium:latest
+          image: artifactory.lipstack.orgnameus.com:443/playwright-runner-chromium:latest
           env:
           - name: BROWSER
             value: chromium
@@ -369,7 +369,7 @@ spec:
         automountServiceAccountToken: false   # runners never call the Kubernetes API
         terminationGracePeriodSeconds: 60   # on SIGTERM the runner requeues its chunk and reports exit
         # imagePullSecrets:
-        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.sephoraus.com:443
+        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.orgnameus.com:443
         # Dedicated browser node pool (optional):
         # nodeSelector:
         #   workload: playwright
@@ -385,7 +385,7 @@ spec:
             type: RuntimeDefault
         containers:
         - name: runner
-          image: artifactory.lipstack.sephoraus.com:443/playwright-runner-firefox:latest
+          image: artifactory.lipstack.orgnameus.com:443/playwright-runner-firefox:latest
           env:
           - name: BROWSER
             value: firefox
@@ -478,7 +478,7 @@ spec:
         automountServiceAccountToken: false   # runners never call the Kubernetes API
         terminationGracePeriodSeconds: 60   # on SIGTERM the runner requeues its chunk and reports exit
         # imagePullSecrets:
-        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.sephoraus.com:443
+        # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.orgnameus.com:443
         # Dedicated browser node pool (optional):
         # nodeSelector:
         #   workload: playwright
@@ -494,7 +494,7 @@ spec:
             type: RuntimeDefault
         containers:
         - name: runner
-          image: artifactory.lipstack.sephoraus.com:443/playwright-runner-webkit:latest
+          image: artifactory.lipstack.orgnameus.com:443/playwright-runner-webkit:latest
           env:
           - name: BROWSER
             value: webkit

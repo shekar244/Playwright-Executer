@@ -102,6 +102,25 @@ def test_test_data_ui_can_switch_between_repository_and_grid_space(app, user):
     assert "button.dataset.space" in script
 
 
+def test_grid_test_data_is_first_and_selected_with_a_dark_active_style(app, user):
+    body = user.get("/").get_data(as_text=True)
+    script = (
+        Path(__file__).resolve().parents[3] / "src/amplify_server/static/js/testdata.js"
+    ).read_text()
+    css = (
+        Path(__file__).resolve().parents[3] / "src/amplify_server/static/css/amplify.css"
+    ).read_text()
+
+    grid = body.index('id="tdSpaceGrid"')
+    repository = body.index('id="tdSpaceRepo"')
+    assert grid < repository
+    assert 'id="tdSpaceGrid" data-space="grid" class="active" aria-pressed="true"' in body
+    assert "let _tdSelectedSpace = 'grid';" in script
+    assert "button.setAttribute('aria-pressed', String(selected))" in script
+    assert "--control-selected-bg: #303640;" in css
+    assert "button[class].active" in css
+
+
 def test_test_data_uploads_replaces_and_deletes_any_file_type(app, user):
     repo = _set_active_repo("plain")
     r = user.post(

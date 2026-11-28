@@ -3,8 +3,8 @@ FROM ubuntu:22.04
 # Build context: repository root. One image per browser, selected with BROWSER:
 #   edge | chrome | chromium | firefox | webkit   (default: edge)
 #   docker build --platform linux/amd64 --build-arg BROWSER=firefox \
-#     -f Dockerfile.grid-runner -t artifactory.lipstack.sephoraus.com:443/playwright-runner-firefox:latest .
-#   docker push artifactory.lipstack.sephoraus.com:443/playwright-runner-firefox:latest
+#     -f Dockerfile.grid-runner -t artifactory.lipstack.orgnameus.com:443/playwright-runner-firefox:latest .
+#   docker push artifactory.lipstack.orgnameus.com:443/playwright-runner-firefox:latest
 # (Microsoft Edge and Google Chrome for Linux are only published for amd64.)
 ARG BROWSER=edge
 ENV DEBIAN_FRONTEND=noninteractive

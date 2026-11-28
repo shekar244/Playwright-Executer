@@ -45,6 +45,7 @@ class FakeCoordinator:
         self.head_checksums = {}  # (repo, sha) -> what HEAD announces instead of the GET header
         self.leases = []  # handed out in order by /api/runner/lease, then 404
         self.allure_statuses = []  # answers for chunk allure PUTs, consumed in order, then 200
+        self.playwright_statuses = []
         self.requests = []  # (method, path, headers, body)
         self.events = []  # ("submit", payload) / ("allure", chunk_id, body) in arrival order, accepted ones only
         self.queries = []  # (method, path, parsed query string) of every request, parallel to `requests`
@@ -56,6 +57,8 @@ class FakeCoordinator:
         self.rejected = []  # (method, path) of the requests refused for a missing or wrong lease secret
         self.releases = []  # (chunk_id, runner_id, X-Lease-Token header or None) of the accepted releases
         self.submit_statuses = []  # answers for results submits, consumed in order, then 200
+        self.submit_reply = {"detail": "scripted"}
+        self.heartbeat_reply = {"status": "ok"}
         coordinator = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -90,10 +93,13 @@ class FakeCoordinator:
                 code = re.fullmatch(r"/api/code/([^/]+)/([^/]+)", path)
                 test_data = re.fullmatch(r"/api/chunks/([^/]+)/test-data", path)
                 allure = re.fullmatch(r"/api/chunks/([^/]+)/allure", path)
+                playwright = re.fullmatch(r"/api/chunks/([^/]+)/playwright", path)
                 release = re.fullmatch(r"/api/chunks/([^/]+)/release", path)
                 written = None  # the chunk a write request is about
                 if method == "PUT" and allure:
                     written = allure.group(1)
+                elif method == "PUT" and playwright:
+                    written = playwright.group(1)
                 elif method == "POST" and release:
                     written = release.group(1)
                 elif method == "POST" and path == "/api/results/submit":
@@ -131,6 +137,10 @@ class FakeCoordinator:
                     coordinator.events.append(("allure", allure.group(1), body))
                     status = coordinator.allure_statuses.pop(0) if coordinator.allure_statuses else 200
                     return self._reply(status, {"status": "stored", "bytes": len(body)})
+                if method == "PUT" and playwright:
+                    coordinator.events.append(("playwright", playwright.group(1), body))
+                    status = coordinator.playwright_statuses.pop(0) if coordinator.playwright_statuses else 200
+                    return self._reply(status, {"status": "stored", "bytes": len(body)})
                 if method == "GET" and path == "/api/runner/lease":
                     if coordinator.leases:
                         lease = dict(coordinator.leases.pop(0))
@@ -142,7 +152,7 @@ class FakeCoordinator:
                     return self._reply(404, {"detail": "empty"})
                 if method == "POST" and path == "/api/results/submit":
                     if coordinator.submit_statuses:
-                        return self._reply(coordinator.submit_statuses.pop(0), {"detail": "scripted"})
+                        return self._reply(coordinator.submit_statuses.pop(0), coordinator.submit_reply)
                     coordinator.events.append(("submit", json.loads(body)))
                     return self._reply(200, {"status": "recorded"})
                 if method == "POST" and release:
@@ -151,6 +161,8 @@ class FakeCoordinator:
                                                  self.headers.get("X-Lease-Token")))
                     coordinator.required.pop(chunk_id, None)  # back to pending: the secret is gone
                     return self._reply(200, {"status": "released"})
+                if method == "POST" and path.endswith("/heartbeat"):
+                    return self._reply(200, coordinator.heartbeat_reply)
                 return self._reply(200)  # heartbeat, exit
 
             def do_GET(self):

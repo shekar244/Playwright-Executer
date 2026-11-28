@@ -136,7 +136,7 @@ def test_a_run_without_arguments_answers_an_empty_list(grid):
     assert status == 200 and created["pytest_args"] == []
 
 
-def test_the_lease_hands_the_runner_the_arguments(coordinator):
+def test_the_lease_hands_the_runner_the_arguments(coordinator, monkeypatch):
     from types import SimpleNamespace
     row = SimpleNamespace(chunk_id="c1", tests=["t.py"], run_id="r", environment="qa", browser="chromium", repo=None,
                           sha=None, test_data_ref=None, lease_token=None, pytest_args=ARGS)
@@ -145,15 +145,9 @@ def test_the_lease_hands_the_runner_the_arguments(coordinator):
         def commit(self):
             pass
 
-    import coordinator.coordinator as module
-    leased = None
-    original = module.lease_next_chunk
-    try:
-        module.lease_next_chunk = lambda *a, **k: row
-        module.touch_runner = (lambda *a, **k: None)
-        leased = module.lease_chunk(runner_id="w1", browser="chromium", lease_tokens=False, db=Db())
-    finally:
-        module.lease_next_chunk = original
+    monkeypatch.setattr(coordinator, "lease_next_chunk", lambda *a, **k: row)
+    monkeypatch.setattr(coordinator, "touch_runner", lambda *a, **k: None)
+    leased = coordinator.lease_chunk(runner_id="w1", browser="chromium", lease_tokens=False, db=Db())
     assert leased["pytest_args"] == ARGS
 
 

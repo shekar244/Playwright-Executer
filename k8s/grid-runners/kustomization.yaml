@@ -5,5 +5,5 @@ resources:
 
 # Retarget images (registry / tag) without editing the manifest, e.g.:
 # images:
-# - name: artifactory.lipstack.sephoraus.com:443/playwright-runner-edge
+# - name: artifactory.lipstack.orgnameus.com:443/playwright-runner-edge
 #   newTag: "1.0.0"

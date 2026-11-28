@@ -22,9 +22,11 @@ const _DASH_DEFAULTS = {
   source: 'all', env: '', browser: '', pod: '', status: '', test: '', time: '7', from: '', to: '',
 };
 const _DASH_TIMES = ['1', '7', '30', '90', 'all', 'custom'];
+const _DASH_UPLOAD_WINDOW_MS = 15 * 60 * 1000;
 const _dash = { f: { ..._DASH_DEFAULTS }, data: null, seq: 0, ready: false, timer: null, live: false,
-                open: null, shownRun: '', logs: null, logSeq: 0, returnFocus: null,
-                generating: new Set() };            // "source:run id" of reports being generated right now
+                open: null, shownRun: '', detailSeq: 0, refreshUntil: 0, logs: null, logSeq: 0, returnFocus: null,
+                generating: new Set(), artifacts: [], artifactRun: null,
+                selectedArtifact: null };           // "source:run id" of reports being generated right now
 
 // ── Small helpers ─────────────────────────────────────────────────────────────
 
@@ -58,6 +60,15 @@ function _dDur(s) {
   if (s < 60) return `${Math.round(s)}s`;
   const m = Math.floor(s / 60);
   return `${m}m ${Math.round(s % 60)}s`;
+}
+
+function _dBytes(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let size = bytes, unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+  return `${size >= 10 || unit === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
 }
 
 const _dReportKey = (source, id) => `${source || 'local'}:${id}`;
@@ -220,21 +231,34 @@ async function loadDashboard() {
   if (g.reachable) parts.push('Grid connected');
   _dEl('dashSubtitle').textContent = '— ' + parts.join(' · ');
 
-  if (_dash.open) dashOpenRun(_dash.open.source, _dash.open.id, false);   // keep an open drill-down current
-  _dash.live = k.running > 0;                         // follow runs that are still in flight
+  const open = _dash.open;
+  if (open) {
+    const listed = data.runs.some(run => run.source === open.source && run.id === open.id);
+    const complete = !data.truncated && !data.grid_runs_capped && !data.grid_runs_skipped && !data.grid_list_incomplete
+      && (open.source !== 'grid' || g.reachable || f.source === 'local');
+    if (!listed && complete) dashCloseDetail();
+    else dashOpenRun(open.source, open.id, false);
+  }
+  _dash.live = k.running > 0;
+  const now = Date.now();
+  _dash.refreshUntil = Math.max(0, ...data.runs
+    .filter(run => run.source === 'grid' && run.status !== 'running' && run.status !== 'queued')
+    .map(run => Number(run.updated_ms))
+    .filter(ms => Number.isFinite(ms) && ms > now - _DASH_UPLOAD_WINDOW_MS && ms <= now + 60000)
+    .map(ms => ms + _DASH_UPLOAD_WINDOW_MS));
   _dashArm();
 }
 
-// Follow in-flight runs: poll every 5 s while any run is running, but only refresh while the tab is
-// visible and no viewer is open — and always look again later, so the chain never dies.
+// Follow live runs and, more slowly, recently completed Grid runs whose artifacts may still arrive.
 function _dashArm() {
   clearTimeout(_dash.timer);
   if (_dash.live) _dash.timer = setTimeout(_dashTick, 5000);
+  else if (Date.now() < _dash.refreshUntil) _dash.timer = setTimeout(_dashTick, 15000);
 }
 
 function _dashTick() {
   const active = _dEl('page-dashboard')?.classList.contains('active');
-  const modalOpen = ['dashLogModal', 'dashReportModal'].some(id => _dEl(id).style.display !== 'none');
+  const modalOpen = ['dashLogModal', 'dashReportModal', 'dashArtifactModal'].some(id => _dEl(id).style.display !== 'none');
   if (active && !document.hidden && !modalOpen) loadDashboard();
   else _dashArm();
 }
@@ -358,32 +382,26 @@ function _renderTrend(days) {
 
 // ── Pods ──────────────────────────────────────────────────────────────────────
 
-function dashTogglePods() {
-  const toggle = _dEl('dashPodToggle');
-  const view = _dEl('dashPodView');
+function _dashToggleSection(name) {
+  const definitions = {
+    pods: ['dashPodToggle', 'dashPodView'],
+    runs: ['dashRunToggle', 'dashRunView'],
+    'test-reports': ['dashTestReportToggle', 'dashTestReportView'],
+  };
+  const [toggleId, viewId] = definitions[name] || [];
+  if (!toggleId || !viewId) return;
+  const toggle = _dEl(toggleId), view = _dEl(viewId);
   const expanded = toggle.getAttribute('aria-expanded') === 'true';
   toggle.setAttribute('aria-expanded', String(!expanded));
   toggle.textContent = expanded ? '▶ Expand' : '▼ Collapse';
   view.hidden = expanded;
+  const header = document.querySelector?.(`[data-dash-section-toggle="${name}"]`);
+  header?.setAttribute('aria-expanded', String(!expanded));
 }
 
-function dashToggleRuns() {
-  const toggle = _dEl('dashRunToggle');
-  const view = _dEl('dashRunView');
-  const expanded = toggle.getAttribute('aria-expanded') === 'true';
-  toggle.setAttribute('aria-expanded', String(!expanded));
-  toggle.textContent = expanded ? '▶ Expand' : '▼ Collapse';
-  view.hidden = expanded;
-}
-
-function dashToggleTestReports() {
-  const toggle = _dEl('dashTestReportToggle');
-  const view = _dEl('dashTestReportView');
-  const expanded = toggle.getAttribute('aria-expanded') === 'true';
-  toggle.setAttribute('aria-expanded', String(!expanded));
-  toggle.textContent = expanded ? '▶ Expand' : '▼ Collapse';
-  view.hidden = expanded;
-}
+function dashTogglePods() { _dashToggleSection('pods'); }
+function dashToggleRuns() { _dashToggleSection('runs'); }
+function dashToggleTestReports() { _dashToggleSection('test-reports'); }
 
 function _renderPods(pods) {
   _dEl('dashPodCount').textContent = `${pods.length} pod${pods.length === 1 ? '' : 's'}`;
@@ -404,12 +422,26 @@ function _renderPods(pods) {
 function _renderRuns(runs) {
   _dEl('dashRunCount').textContent = `${runs.length} run${runs.length === 1 ? '' : 's'}`;
   const open = _dash.open;
+  const picker = _dEl('dashRunPicker');
+  const options = '<option value="">Select a run…</option>' + runs.map(r =>
+    `<option value="${_dEsc(_dReportKey(r.source, r.id))}">${_dEsc(`${_dWhen(r.started_ms)} · ${r.source === 'grid' ? 'Grid' : 'Local'} · ${r.id}`)}</option>`
+  ).join('');
+  if (_dash.runPickerOptions !== options) { picker.innerHTML = options; _dash.runPickerOptions = options; }
+  const selected = open ? _dReportKey(open.source, open.id) : '';
+  if (picker.value !== selected) picker.value = selected;
+  picker.disabled = runs.length === 0;
   _dEl('dashRunBody').innerHTML = runs.length ? runs.map(r => {
     const t = r.totals, failed = t.failed + t.broken;
     const ref = _dRepoRef(r);
     const src = (r.source === 'grid' ? '<span class="dsrc dsrc-grid">Grid</span>' : '<span class="dsrc dsrc-local">Local</span>')
       + (ref ? ` <span class="dc-dim">${_dEsc(ref)}</span>` : '');
     const busy = _dash.generating.has(_dReportKey(r.source, r.id));
+    const hasArtifacts = r.source === 'grid' && ((Number(r.trace_count) || 0) + (Number(r.video_count) || 0) > 0);
+    const artifactLabel = (Number(r.trace_count) || 0)
+      ? `${_dEsc(r.trace_count)} trace${Number(r.trace_count) === 1 ? '' : 's'}`
+      : `${_dEsc(r.video_count)} video${Number(r.video_count) === 1 ? '' : 's'}`;
+    const deleteLabel = Number(r.trace_count) > 0
+      ? (Number(r.video_count) > 0 ? 'Delete artifacts' : 'Delete traces') : 'Delete videos';
     const browsers = r.browsers.length ? `<div class="dpills">${r.browsers.map(b => `<span class="dpill">${_dEsc(b)}</span>`).join('')}</div>` : '—';
     const selected = open && open.source === r.source && open.id === r.id;
     return `<tr class="dc-clickable ${selected ? 'dc-selected' : ''}" data-source="${_dEsc(r.source)}" data-id="${_dEsc(r.id)}"
@@ -419,12 +451,26 @@ function _renderRuns(runs) {
       <td style="color:var(--green);">${_dEsc(t.passed)}</td><td style="color:${failed ? 'var(--red)' : 'inherit'};">${_dEsc(failed)}</td><td>${_dEsc(t.skipped)}</td>
       <td>${_dDur(r.duration_s)}</td>
       <td>${r.pods.length ? `<span title="${_dEsc(r.pods.join(', '))}">${_dEsc(r.pods.length)}</span>` : '—'}</td>
+      <td>${hasArtifacts ? `<div class="dc-artifact-inline">
+        <button type="button" class="dlink" data-artifacts-run="${_dEsc(r.id)}">▶ ${artifactLabel}</button>
+        <span class="dc-dim dc-artifact-size">${_dBytes(r.playwright_bytes)}</span>
+        ${Number(r.video_count) > 0 && Number(r.trace_count) > 0
+          ? `<span class="dc-dim">+ ${_dEsc(r.video_count)} video${Number(r.video_count) === 1 ? '' : 's'}</span>` : ''}
+        ${_dash.canDeleteRuns ? `<button type="button" class="dlink dc-delete" data-delete-traces="${_dEsc(r.id)}">${deleteLabel}</button>` : ''}
+      </div>` : '—'}</td>
       <td>${r.has_report ? `<button class="dlink" data-report-run="${_dEsc(r.id)}" data-report-source="${_dEsc(r.source)}"${busy ? ' disabled' : ''}>${busy ? 'Generating report…' : '📄 View'}</button>` : '—'}</td>
       ${_dash.canDeleteRuns ? `<td><button type="button" class="dlink dc-delete" data-delete-run="${_dEsc(r.id)}"
         data-delete-source="${_dEsc(r.source)}">Delete</button></td>` : ''}</tr>`;
-  }).join('') : `<tr><td colspan="${_dash.canDeleteRuns ? 12 : 11}" style="text-align:center;color:var(--text-dim);padding:30px;">
+  }).join('') : `<tr><td colspan="${_dash.canDeleteRuns ? 13 : 12}" style="text-align:center;color:var(--text-dim);padding:30px;">
       No runs match these filters.
       ${_dash.f.time !== 'all' ? '<button class="dlink" data-widen="1">Show all time</button>' : ''}</td></tr>`;
+}
+
+function dashSelectRun() {
+  const key = _dEl('dashRunPicker').value;
+  if (!key) return;
+  const separator = key.indexOf(':');
+  dashOpenRun(key.slice(0, separator), key.slice(separator + 1));
 }
 
 function _renderTestReports(rows) {
@@ -440,13 +486,22 @@ function _renderTestReports(rows) {
   _dEl('dashTestReportBody').innerHTML = shown.length ? shown.map(row => {
     const browsers = row.browsers.length ? `<div class="dpills">${row.browsers.map(b =>
       `<span class="dpill">${_dEsc(b)}</span>`).join('')}</div>` : '—';
-    const reports = row.run_reports.length ? `<div class="dc-test-report-links">${row.run_reports.slice(0, 4).map(report =>
+    const reportLinks = row.run_reports.length ? `<div class="dc-test-report-links">${row.run_reports.slice(0, 4).map(report =>
       `<button type="button" class="dc-test-report-link" data-report-run="${_dEsc(report.run_id)}"
         data-report-source="${_dEsc(report.source)}" data-report-uid="${_dEsc(report.uid)}"
         title="${_dEsc(report.source)} run ${_dEsc(report.run_id)} · ${_dEsc(report.browser || '')}">
         ${_dEsc(report.browser || report.source)} <span class="dc-dim">· ${_dEsc(report.outcome || '')}</span>
       </button>`).join('')}${row.run_reports.length > 4
-        ? `<span class="dc-dim">+${row.run_reports.length - 4}</span>` : ''}</div>` : '—';
+        ? `<span class="dc-dim">+${row.run_reports.length - 4}</span>` : ''}</div>` : '';
+    const traces = Number(row.last_trace_count) || 0, videos = Number(row.last_video_count) || 0;
+    const artifactLink = row.last_source === 'grid' && row.last_run_id && (traces > 0 || videos > 0)
+      ? `<div><button type="button" class="dlink" data-artifacts-run="${_dEsc(row.last_run_id)}"
+          title="View this run's traces and videos">▶ ${traces > 0 && videos > 0 ? 'Run traces / videos' : traces > 0 ? 'Run traces' : 'Run videos'}</button></div>`
+      : '';
+    const latestRun = row.last_run_id && ['grid', 'local'].includes(row.last_source)
+      ? `<button type="button" class="dlink" data-detail-run="${_dEsc(row.last_run_id)}"
+          data-detail-source="${_dEsc(row.last_source)}" title="Open run ${_dEsc(row.last_run_id)}">${_dEsc(_dWhen(row.last_run_ms))}</button>`
+      : _dEsc(_dWhen(row.last_run_ms));
     return `<tr>
       <td><div class="dc-test-report-name dmono" title="${_dEsc(row.name)}">${_dEsc(row.name)}</div></td>
       <td>${_dBadge(row.last_outcome || 'unknown')}<div class="dc-dim">${_dDur(row.last_duration_s)}</div></td>
@@ -454,8 +509,8 @@ function _renderTestReports(rows) {
       <td style="color:var(--green);">${_dEsc(row.passed)}</td>
       <td style="color:${row.failed || row.broken ? 'var(--red)' : 'inherit'};">${_dEsc(row.failed + row.broken)}</td>
       <td>${row.pass_rate == null ? '—' : `<span class="dbar"><i style="width:${_dEsc(row.pass_rate)}%"></i></span> ${_dEsc(row.pass_rate)}%`}</td>
-      <td title="${_dEsc(row.last_run_id)}">${_dWhen(row.last_run_ms)}<div class="dc-dim">${_dAgo(row.last_run_ms)}</div></td>
-      <td>${reports}</td>
+      <td title="${_dEsc(row.last_run_id)}">${latestRun}<div class="dc-dim">${_dAgo(row.last_run_ms)}</div></td>
+      <td>${reportLinks}${artifactLink || (!reportLinks ? '—' : '')}</td>
     </tr>`;
   }).join('') : `<tr><td colspan="10" style="text-align:center;color:var(--text-dim);padding:26px;">
       ${_dash.testReports.length ? 'No test reports match your search.' : 'No per-test report data in this view.'}
@@ -465,7 +520,9 @@ function _renderTestReports(rows) {
 // ── Drill-down: one run ───────────────────────────────────────────────────────
 
 function dashCloseDetail() {
+  _dash.detailSeq++;
   _dash.open = null;
+  _dEl('dashRunPicker').value = '';
   _dEl('dashDetail').style.display = 'none';
   document.querySelectorAll('#dashRunBody tr.dc-selected').forEach(tr => tr.classList.remove('dc-selected'));
 }
@@ -487,7 +544,9 @@ async function dashDeleteRun(source, id, button) {
 }
 
 async function dashOpenRun(source, id, scroll = true) {
+  const seq = ++_dash.detailSeq;
   _dash.open = { source, id };
+  _dEl('dashRunPicker').value = _dReportKey(source, id);
   document.querySelectorAll('#dashRunBody tr').forEach(tr =>
     tr.classList.toggle('dc-selected', tr.dataset.source === source && tr.dataset.id === id));
   const card = _dEl('dashDetail'), note = _dEl('dashDetailNote');
@@ -505,14 +564,14 @@ async function dashOpenRun(source, id, scroll = true) {
   try {
     d = await _dFetch(`/api/dashboard/run/${encodeURIComponent(source)}/${encodeURIComponent(id)}?${_dashQuery(true)}`);
   } catch (e) {
-    if (!_dash.open || _dash.open.id !== id) return;
+    if (seq !== _dash.detailSeq || !_dash.open || _dash.open.source !== source || _dash.open.id !== id) return;
     _dEl('dashDetailStatus').innerHTML = '';
     _dEl('dashDetailMeta').textContent = '';
     _dEl('dashChunkBody').innerHTML = '';
     note.style.display = ''; note.textContent = e.message;
     return;
   }
-  if (!_dash.open || _dash.open.id !== id) return;
+  if (seq !== _dash.detailSeq || !_dash.open || _dash.open.source !== source || _dash.open.id !== id) return;
   _renderDetail(d, source, id);
   if (scroll) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -561,9 +620,138 @@ function _renderDetail(d, source, id) {
       <td>${_dBadge(state)}</td>
       <td class="dc-tests"><details data-chunk="${_dEsc(c.chunk_id)}" ${open ? 'open' : ''}><summary>${_dEsc(bits)}</summary><ul>${tests}</ul></details></td>
       <td>${_dDur(c.duration_s)}</td>
-      <td>${c.has_log ? `<button class="btn btn-sm" data-logs="${_dEsc(c.chunk_id)}">View logs</button>` : '—'}</td></tr>`;
+      <td>${c.has_log ? `<button class="btn btn-sm" data-logs="${_dEsc(c.chunk_id)}">View logs</button>` : '—'}</td>
+      <td>${c.trace_count || c.video_count
+        ? `<button class="btn btn-sm" data-artifacts-run="${_dEsc(id)}">View ${_dEsc((c.trace_count || 0) + (c.video_count || 0))}</button>
+           <div class="dc-dim dc-artifact-size">${_dBytes(c.playwright_bytes)}</div>`
+        : '—'}</td></tr>`;
   }).join('');
   _dash.shownRun = id;
+}
+
+// ── Playwright traces and videos ─────────────────────────────────────────────
+
+function _dashArtifactViewerUrl(artifact) {
+  const absolute = new URL(artifact.url, window.location.href).href;
+  return artifact.kind === 'trace'
+    ? `${new URL('/trace-viewer/', window.location.href).href}?trace=${encodeURIComponent(absolute)}`
+    : absolute;
+}
+
+function _dashRenderArtifactList() {
+  _dEl('dashArtifactList').innerHTML = _dash.artifacts.map((artifact, index) =>
+    `<button type="button" class="dc-artifact-item" data-artifact-index="${index}">
+      <strong>${artifact.kind === 'trace' ? '🧭 Trace' : '🎥 Video'} · ${_dEsc(artifact.name)}</strong>
+      <span class="dc-dim">${_dEsc(artifact.browser || '')} · ${_dEsc(artifact.chunk)}</span>
+      <span class="dc-dim">${_dBytes(artifact.size)}</span>
+    </button>`
+  ).join('');
+}
+
+function dashSelectArtifact(index) {
+  const artifact = _dash.artifacts[index];
+  if (!artifact) return;
+  _dash.selectedArtifact = index;
+  document.querySelectorAll('#dashArtifactList .dc-artifact-item').forEach((button, row) =>
+    button.classList.toggle('active', row === index));
+  const trace = _dEl('dashTraceFrame'), video = _dEl('dashVideoPlayer');
+  const note = _dEl('dashArtifactNote');
+  const viewerUrl = _dashArtifactViewerUrl(artifact);
+  _dEl('dashArtifactNewTab').href = viewerUrl;
+  _dEl('dashArtifactDownload').href = new URL(artifact.url, window.location.href).href;
+  _dEl('dashArtifactDownload').download = artifact.name;
+  _dEl('dashArtifactNewTab').style.display = '';
+  _dEl('dashArtifactDownload').style.display = '';
+  note.style.display = 'none';
+  if (artifact.kind === 'trace') {
+    video.pause();
+    video.removeAttribute('src');
+    video.style.display = 'none';
+    trace.src = viewerUrl;
+    trace.style.display = 'block';
+  } else {
+    trace.src = 'about:blank';
+    trace.style.display = 'none';
+    video.src = new URL(artifact.url, window.location.href).href;
+    video.style.display = 'block';
+    video.load();
+  }
+}
+
+async function dashOpenArtifacts(runId) {
+  _dash.artifactRun = runId;
+  _dash.artifacts = [];
+  _dash.selectedArtifact = null;
+  _dEl('dashArtifactTitle').textContent = `Playwright artifacts · ${runId}`;
+  _dEl('dashArtifactMeta').textContent = 'Loading…';
+  _dEl('dashArtifactList').innerHTML = '';
+  _dEl('dashArtifactNote').style.display = '';
+  _dEl('dashArtifactNote').textContent = 'Loading Playwright traces and videos…';
+  _dEl('dashTraceFrame').src = 'about:blank';
+  _dEl('dashTraceFrame').style.display = 'none';
+  _dEl('dashArtifactNewTab').style.display = 'none';
+  _dEl('dashArtifactDownload').style.display = 'none';
+  const deleteButton = _dEl('dashArtifactDelete');
+  if (deleteButton) { deleteButton.disabled = true; deleteButton.textContent = 'Delete artifacts'; }
+  _dEl('dashVideoPlayer').pause();
+  _dEl('dashVideoPlayer').removeAttribute('src');
+  _dEl('dashVideoPlayer').style.display = 'none';
+  _dashModalOpen('dashArtifactModal', 'dashArtifactClose');
+  try {
+    const data = await _dFetch(`/api/dashboard/playwright/${encodeURIComponent(runId)}`);
+    if (_dash.artifactRun !== runId) return;
+    _dash.artifacts = data.chunks.flatMap(chunk =>
+      (chunk.files || []).map(file => ({ ...file, chunk: chunk.chunk_id, browser: chunk.browser }))
+    );
+    const count = _dash.artifacts.length;
+    _dEl('dashArtifactMeta').textContent =
+      `${data.trace_count || 0} trace(s) · ${data.video_count || 0} video(s) · ${_dBytes(data.bytes)}`;
+    _dashRenderArtifactList();
+    if (deleteButton) {
+      deleteButton.disabled = count === 0;
+      const traces = _dash.artifacts.some(artifact => artifact.kind === 'trace');
+      const videos = _dash.artifacts.some(artifact => artifact.kind === 'video');
+      deleteButton.textContent = traces ? (videos ? 'Delete artifacts' : 'Delete traces')
+        : (videos ? 'Delete videos' : 'Delete artifacts');
+    }
+    if (count) dashSelectArtifact(0);
+    else {
+      _dEl('dashArtifactNote').textContent = 'No Playwright traces or videos remain for this run.';
+      _dEl('dashArtifactNote').style.display = '';
+    }
+  } catch (e) {
+    if (_dash.artifactRun !== runId) return;
+    _dEl('dashArtifactMeta').textContent = '';
+    _dEl('dashArtifactNote').style.display = '';
+    _dEl('dashArtifactNote').textContent = `Could not load Playwright artifacts: ${e.message}`;
+  }
+}
+
+async function dashDeleteArtifacts(runId, button) {
+  if (!confirm(`Delete all Playwright traces and videos for ${runId}? The run and Allure report will stay.`)) return;
+  if (button) button.disabled = true;
+  try {
+    const result = await _dFetch(`/api/dashboard/playwright/${encodeURIComponent(runId)}`, {
+      method: 'DELETE',
+    });
+    if (result.ok !== true) throw new Error(result.detail || result.error || 'Delete failed');
+    if (_dash.artifactRun === runId) dashCloseArtifacts();
+    loadDashboard();
+  } catch (e) {
+    if (button) button.disabled = false;
+    _dashFlash(`Could not delete Playwright artifacts: ${e.message}`);
+  }
+}
+
+function dashCloseArtifacts() {
+  _dash.artifactRun = null;
+  _dash.artifacts = [];
+  _dash.selectedArtifact = null;
+  _dEl('dashTraceFrame').src = 'about:blank';
+  const video = _dEl('dashVideoPlayer');
+  video.pause();
+  video.removeAttribute('src');
+  _dashModalClose('dashArtifactModal');
 }
 
 // ── Logs viewer (Grid chunks: what the pod's pytest printed) ──────────────────
@@ -577,7 +765,7 @@ function _dashModalOpen(id, focusId) {
 
 function _dashModalClose(id) {
   _dEl(id).style.display = 'none';
-  if (['dashLogModal', 'dashReportModal'].every(m => _dEl(m).style.display === 'none')) _dEl('page-dashboard').style.overflow = '';
+  if (['dashLogModal', 'dashReportModal', 'dashArtifactModal'].every(m => _dEl(m).style.display === 'none')) _dEl('page-dashboard').style.overflow = '';
   const back = _dash.returnFocus; _dash.returnFocus = null;
   if (back && document.contains(back)) back.focus();
 }
@@ -727,6 +915,11 @@ document.addEventListener('click', (e) => {
     _dash.f[k] = k === 'source' ? 'all' : '';
     _dashSave(); _dashSyncControls(); loadDashboard(); return;
   }
+  const header = t.closest('[data-dash-section-toggle]');
+  if (header && !t.closest('button, a, input, select, textarea')) {
+    _dashToggleSection(header.dataset.dashSectionToggle);
+    return;
+  }
   if (t.closest('[data-dash-pods-toggle]')) { dashTogglePods(); return; }
   if (t.closest('[data-dash-runs-toggle]')) { dashToggleRuns(); return; }
   if (t.closest('[data-dash-test-reports-toggle]')) { dashToggleTestReports(); return; }
@@ -735,6 +928,12 @@ document.addEventListener('click', (e) => {
   if (pod) { dashPickPod(pod.dataset.pod); return; }
   const remove = t.closest('[data-delete-run]');
   if (remove) { dashDeleteRun(remove.dataset.deleteSource, remove.dataset.deleteRun, remove); return; }
+  const removeArtifacts = t.closest('[data-delete-traces]');
+  if (removeArtifacts) { dashDeleteArtifacts(removeArtifacts.dataset.deleteTraces, removeArtifacts); return; }
+  const artifacts = t.closest('[data-artifacts-run]');
+  if (artifacts) { dashOpenArtifacts(artifacts.dataset.artifactsRun); return; }
+  const detail = t.closest('[data-detail-run]');
+  if (detail) { dashOpenRun(detail.dataset.detailSource, detail.dataset.detailRun); return; }
   const logs = t.closest('[data-logs]');
   if (logs) { dashShowLogs(logs.dataset.logs); return; }
   const report = t.closest('[data-report-run]');
@@ -745,19 +944,35 @@ document.addEventListener('click', (e) => {
 
 _dEl('dashTestReportSearch')?.addEventListener('input', () => _renderTestReports(_dash.testReports));
 _dEl('dashTestReportStatus')?.addEventListener('change', () => _renderTestReports(_dash.testReports));
+_dEl('dashRunPicker')?.addEventListener('change', dashSelectRun);
+_dEl('dashArtifactList')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-artifact-index]');
+  if (button) dashSelectArtifact(Number(button.dataset.artifactIndex));
+});
+_dEl('dashArtifactDelete')?.addEventListener('click', (event) => {
+  if (_dash.artifactRun) dashDeleteArtifacts(_dash.artifactRun, event.currentTarget);
+});
 
 document.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[data-dash-section-toggle]')) {
+    e.preventDefault(); _dashToggleSection(e.target.dataset.dashSectionToggle); return;
+  }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('#dashRunBody tr.dc-clickable')) {
     e.preventDefault(); dashOpenRun(e.target.dataset.source, e.target.dataset.id); return;
   }
   if (e.key !== 'Escape') return;
-  if (_dEl('dashReportModal')?.style.display !== 'none') dashCloseReport();
+  if (_dEl('dashArtifactModal')?.style.display !== 'none') dashCloseArtifacts();
+  else if (_dEl('dashReportModal')?.style.display !== 'none') dashCloseReport();
   else if (_dEl('dashLogModal')?.style.display !== 'none') dashCloseLogs();
 });
 
 // Close a viewer by clicking its backdrop — but not when a text selection started inside the panel and
 // merely ended up over the backdrop.
-[['dashLogModal', () => dashCloseLogs()], ['dashReportModal', () => dashCloseReport()]].forEach(([id, close]) => {
+[
+  ['dashLogModal', () => dashCloseLogs()],
+  ['dashReportModal', () => dashCloseReport()],
+  ['dashArtifactModal', () => dashCloseArtifacts()],
+].forEach(([id, close]) => {
   const overlay = _dEl(id); if (!overlay) return;
   let pressedOnBackdrop = false;
   overlay.addEventListener('mousedown', (e) => { pressedOnBackdrop = e.target === overlay; });

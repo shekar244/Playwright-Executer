@@ -51,6 +51,12 @@
 
 The Amplify PVC is also the durable home for each user's `grid_test_data` uploads and for the server-wide project name and uploaded logo (`server_config.json` and `branding/`). QEA and Jira Hub share that branding, and Scheduler emails read it from the same volume. Grid test-data snapshots are copied to the coordinator PVC per run, then extracted by each runner at `/tmp/grid_test_data` for one chunk only; no shared runner data volume is needed.
 
+Pytest-playwright traces and videos stay on the coordinator's existing data PVC under `/data/playwright`; no new database table or additional PVC is needed. Reporting Dashboard viewers use expiring signed links, and an admin can remove only these artifacts while retaining the run and Allure report.
+
+Grid cancellation requires updated coordinator and runner images for every browser (`cancel-running` capability).
+An active runner stops its pytest/browser process group on the next heartbeat (every 5 seconds) and exits cleanly;
+pod removal follows the Job's retention/TTL. No pod-delete RBAC permission or database migration is needed.
+
 ---
 
 ## Deployment (Step by Step)

@@ -23,12 +23,15 @@ def test_an_admin_delete_removes_the_run_chunks_and_report_artifacts(grid, store
     run.repo = "demo-repo"
     seed(grid.sessions, run, chunk("c-1", "completed", "lease-token"))
     allure = store.settings.allure_dir / RUN
+    playwright = store.settings.playwright_dir / RUN / "c-1"
     reports = store.settings.report_dir / RUN
     history = store.settings.report_dir / "history" / "demo-repo" / "allure3-history.jsonl"
     allure.mkdir(parents=True)
+    playwright.mkdir(parents=True)
     reports.mkdir(parents=True)
     history.parent.mkdir(parents=True)
     (allure / "c-1.tar.gz").write_text("results")
+    (playwright / "trace.zip").write_text("trace")
     (reports / "report.html").write_text("report")
     history.write_text(json.dumps({"name": RUN}) + "\n" + json.dumps({"name": "run-other"}) + "\n")
 
@@ -36,12 +39,12 @@ def test_an_admin_delete_removes_the_run_chunks_and_report_artifacts(grid, store
 
     assert status == 200 and body == {
         "ok": True, "run_id": RUN, "deleted_chunks": 1,
-        "artifacts": {"allure": True, "reports": True},
+        "artifacts": {"allure": True, "playwright": True, "reports": True},
     }
     with grid.sessions() as db:
         assert db.get(RunRecord, RUN) is None
         assert db.get(ChunkRecord, "c-1") is None
-    assert not allure.exists() and not reports.exists()
+    assert not allure.exists() and not playwright.parent.exists() and not reports.exists()
     assert [json.loads(line)["name"] for line in history.read_text().splitlines()] == ["run-other"]
 
 

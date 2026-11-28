@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import suppress
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -41,6 +42,7 @@ REPORT_CACHE_VERSION = "h1"    # invalidate reports generated before persistent 
 _CLI_ENV_PASSTHROUGH = ("PATH", "LANG", "LC_ALL", "TZ", "NODE_OPTIONS")  # nothing else leaks in
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ABS_DIR_RE = re.compile(r"(?<![\w:/.])/(?:[^\s/'\"]+/)+")  # "/srv/x/y/file.json" -> "file.json"
+PLAYWRIGHT_VIDEO_SUFFIXES = {".webm", ".mp4"}
 
 
 def valid_repo(value: object) -> bool:
@@ -60,6 +62,16 @@ def safe_name(value: str) -> str:
     if _NAME_RE.fullmatch(value):
         return value
     return "x-" + hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def playwright_kind(path: Path | str) -> str | None:
+    name = Path(path).name.lower()
+    suffix = Path(path).suffix.lower()
+    if name == "trace.zip":
+        return "trace"
+    if suffix in PLAYWRIGHT_VIDEO_SUFFIXES:
+        return "video"
+    return None
 
 
 class ArtifactError(Exception):
@@ -88,6 +100,7 @@ class Settings:
     code_dir: Path = Path("/data/code")
     test_data_dir: Path = Path("/data/test-data")
     allure_dir: Path = Path("/data/allure")
+    playwright_dir: Path = Path("/data/playwright")
     report_dir: Path = Path("/data/reports")
     max_code_bytes: int = 104857600
     max_test_data_bytes: int = 104857600
@@ -96,12 +109,16 @@ class Settings:
     max_allure_bytes: int = 52428800
     max_allure_unpacked_bytes: int = 524288000
     max_allure_files: int = 20000
+    max_playwright_bytes: int = 209715200
+    max_playwright_unpacked_bytes: int = 1073741824
+    max_playwright_files: int = 20000
     allure3_bin: str = "allure"      # the Allure 3 CLI: a command, "npx" (= "npx allure"), or the npm bin folder
     report_timeout_seconds: float = 120
     report_concurrency: int = 1
     code_retention_days: float = 30
     test_data_retention_days: float = 30
     allure_retention_days: float = 14
+    playwright_retention_days: float = 14
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Settings":
@@ -318,6 +335,7 @@ class ArtifactStore:
         removed = {}
         for kind, path in (
             ("allure", self.settings.allure_dir / safe_name(run_id)),
+            ("playwright", self.settings.playwright_dir / safe_name(run_id)),
             ("reports", self.settings.report_dir / safe_name(run_id)),
         ):
             removed[kind] = path.is_dir() and not path.is_symlink()
@@ -341,6 +359,120 @@ class ArtifactStore:
         finally:
             up.discard()
 
+    # Playwright traces and videos
+    def playwright_chunk_path(self, run_id: str, chunk_id: str) -> Path:
+        return self.settings.playwright_dir / safe_name(run_id) / safe_name(chunk_id)
+
+    @staticmethod
+    def _playwright_items(root: Path) -> List[Dict[str, object]]:
+        if not root.is_dir() or root.is_symlink():
+            return []
+        found: List[Dict[str, object]] = []
+        for path in sorted(root.rglob("*")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            kind = playwright_kind(path)
+            if kind is None:
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            relative = path.relative_to(root).as_posix()
+            found.append({"path": relative, "name": path.name, "kind": kind, "size": size})
+        return found
+
+    def playwright_summary(self, run_id: str, chunk_id: str) -> Dict[str, object]:
+        files = self._playwright_items(self.playwright_chunk_path(run_id, chunk_id))
+        return {
+            "files": files,
+            "bytes": sum(int(item["size"]) for item in files),
+            "trace_count": sum(item["kind"] == "trace" for item in files),
+            "video_count": sum(item["kind"] == "video" for item in files),
+        }
+
+    def playwright_run_summary(self, run_id: str, chunks: List[Tuple[str, str]]) -> Dict[str, object]:
+        entries = []
+        for chunk_id, browser in chunks:
+            summary = self.playwright_summary(run_id, chunk_id)
+            if summary["files"]:
+                entries.append({"chunk_id": chunk_id, "browser": browser, **summary})
+        return {
+            "chunks": entries,
+            "bytes": sum(int(item["bytes"]) for item in entries),
+            "trace_count": sum(int(item["trace_count"]) for item in entries),
+            "video_count": sum(int(item["video_count"]) for item in entries),
+        }
+
+    def playwright_file(self, run_id: str, chunk_id: str, relative: str) -> Optional[Tuple[Path, str]]:
+        if not isinstance(relative, str) or not relative or relative.startswith("/") or "\\" in relative \
+                or ".." in relative.split("/"):
+            return None
+        root = self.playwright_chunk_path(run_id, chunk_id)
+        try:
+            root_resolved = root.resolve(strict=True)
+            target = (root_resolved / relative).resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if target.parent != root_resolved and root_resolved not in target.parents:
+            return None
+        if target.is_symlink() or not target.is_file() or (kind := playwright_kind(target)) is None:
+            return None
+        return target, kind
+
+    async def put_playwright(self, run_id: str, chunk_id: str, chunks: AsyncIterator[bytes],
+                             content_length: Optional[str]) -> Dict[str, object]:
+        """Atomically store a validated trace/video bundle uploaded by one completed chunk."""
+        final = self.playwright_chunk_path(run_id, chunk_id)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        up = await _spool(chunks, final.parent, self.settings.max_playwright_bytes, content_length)
+        extracted = final.parent / f".{final.name}.new-{uuid.uuid4().hex}"
+        backup = final.parent / f".{final.name}.old-{uuid.uuid4().hex}"
+        try:
+            await asyncio.to_thread(
+                safe_extract_tar, up.path, extracted,
+                max_members=self.settings.max_playwright_files,
+                max_bytes=self.settings.max_playwright_unpacked_bytes,
+            )
+            allowed = self._playwright_items(extracted)
+            if not allowed or any(int(item["size"]) <= 0 for item in allowed):
+                raise ArtifactError(400, "Playwright artifact archive contains no trace or video")
+            files = [path for path in extracted.rglob("*") if path.is_file() or path.is_symlink()]
+            if any(path.is_symlink() or playwright_kind(path) is None for path in files):
+                raise ArtifactError(400, "Playwright artifact archive contains an unsupported file")
+            if final.exists():
+                os.replace(final, backup)
+            try:
+                os.replace(extracted, final)
+            except BaseException:
+                if backup.exists() and not final.exists():
+                    os.replace(backup, final)
+                raise
+            shutil.rmtree(backup, ignore_errors=True)
+            return self.playwright_summary(run_id, chunk_id)
+        except ValueError as exc:
+            raise ArtifactError(400, f"Invalid Playwright artifact archive: {exc}") from None
+        finally:
+            up.discard()
+            shutil.rmtree(extracted, ignore_errors=True)
+            shutil.rmtree(backup, ignore_errors=True)
+
+    def delete_playwright(self, run_id: str, chunk_id: Optional[str] = None) -> Dict[str, int]:
+        target = self.playwright_chunk_path(run_id, chunk_id) if chunk_id else (
+            self.settings.playwright_dir / safe_name(run_id)
+        )
+        files = self._playwright_items(target)
+        chunks = 1 if chunk_id else len([path for path in target.iterdir()] if target.is_dir() else [])
+        removed = bool(target.exists() and target.is_dir() and not target.is_symlink())
+        if removed:
+            shutil.rmtree(target)
+        return {
+            "removed": int(removed),
+            "chunks": chunks if removed else 0,
+            "files": len(files) if removed else 0,
+            "bytes": sum(int(item["size"]) for item in files) if removed else 0,
+        }
+
     # Retention
     def purge_expired(self, now: Optional[float] = None) -> Dict[str, int]:
         """Delete files older than their retention (by mtime), then directories left empty."""
@@ -350,6 +482,7 @@ class ArtifactStore:
             "code": _purge(s.code_dir, now - s.code_retention_days * day),
             "test_data": _purge(s.test_data_dir, now - s.test_data_retention_days * day),
             "allure": _purge(s.allure_dir, now - s.allure_retention_days * day),
+            "playwright": _purge(s.playwright_dir, now - s.playwright_retention_days * day),
             "reports": _purge(s.report_dir, now - s.allure_retention_days * day, skip=(".work", "history")),
         }
         work = s.report_dir / ".work"

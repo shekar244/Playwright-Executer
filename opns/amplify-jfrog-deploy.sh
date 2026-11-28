@@ -204,7 +204,7 @@ if [ "${DEPLOY_POSTGRES}" = "1" ]; then
   oc apply -f opns/grid-01-postgres.yaml
 fi
 
-sed "s|artifactory.lipstack.sephoraus.com:443/playwright-coordinator:latest|${COORDINATOR_IMAGE}|" \
+sed "s|artifactory.lipstack.orgnameus.com:443/playwright-coordinator:latest|${COORDINATOR_IMAGE}|" \
   opns/grid-02-coordinator.yaml | oc apply -f -
 
 for browser in $(echo "${RUNNER_BROWSERS}" | tr ',' ' '); do

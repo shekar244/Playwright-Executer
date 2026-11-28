@@ -18,6 +18,7 @@ pygwalker>=0.4.9      # Drag-and-drop chart explorer
 plotly>=5.24.0        # Pivot report charts
 pandas>=2.2.0         # Jira issue frames + pivots (pyarrow comes with streamlit)
 streamlit-sortables>=0.3.1  # Drag-and-drop dashboard layout / tile order (✥ Arrange, ✎ Edit tiles)
+playwright==1.49.0  # Self-host the bundled Playwright Trace Viewer (no browser downloaded in this image)
 
 # Standard-library modules used (no install needed):
 #   base64, csv, datetime, hashlib, hmac, io, json, os, pathlib,

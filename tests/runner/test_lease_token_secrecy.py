@@ -45,7 +45,7 @@ def test_the_pytest_child_gets_neither_the_secret_nor_the_grid_credentials(runne
                                                                             keep_sigterm_handler, capsys):
     seen = []
 
-    def run_pytest(args, env, cwd, timeout):
+    def run_pytest(args, env, cwd, timeout, cancelled=None):
         assert TOKEN not in os.environ.values()  # not in the runner's own environment either (/proc/<pid>/environ)
         seen.append((list(args), dict(env)))
         return runner.chunk_runner.PytestOutcome(0, "", "")

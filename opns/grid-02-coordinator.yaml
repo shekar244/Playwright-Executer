@@ -58,7 +58,7 @@ spec:
       serviceAccountName: playwright-coordinator
       containers:
       - name: coordinator
-        image: artifactory.lipstack.sephoraus.com:443/playwright-coordinator:latest
+        image: artifactory.lipstack.orgnameus.com:443/playwright-coordinator:latest
         ports:
         - containerPort: 8000
         env:

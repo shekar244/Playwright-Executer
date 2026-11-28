@@ -12,7 +12,7 @@ import time
 import pytest
 
 from runner import chunk_runner
-from runner_fakes import REPO, SHA, make_tar
+from runner_fakes import CHUNK, REPO, SHA, TOKEN, make_lease, make_tar
 
 HANGING = {
     "tests/test_hang.py": b'''import os
@@ -137,6 +137,78 @@ def test_the_runner_loop_reports_the_timeout_uploads_allure_and_carries_on(runne
     assert [c for c in (tmp_path / "work" / "chunks").iterdir()] == []
 
 
+def test_cancelling_a_running_chunk_kills_its_process_tree_and_exits_the_pod(
+        runner, coordinator, hanging_snapshot, hang_env, tmp_path, monkeypatch, keep_sigterm_handler):
+    monkeypatch.setenv("GRID_CHUNK_TIMEOUT_SECONDS", "10")
+    monkeypatch.setattr(runner, "HEARTBEAT_SECONDS", 0.05)
+    coordinator.lease_tokens[CHUNK] = TOKEN
+    coordinator.leases.extend([make_lease(tests=(HANGS,)), make_lease("next-chunk", tests=(PASSES,))])
+    cancelled_at = []
+
+    def cancel_after_pytest_starts():
+        _read_pids(hang_env)
+        cancelled_at.append(time.monotonic())
+        coordinator.heartbeat_reply = {"status": "ok", "cancelled_chunk": CHUNK}
+
+    cancellation = threading.Thread(target=cancel_after_pytest_starts, daemon=True)
+    cancellation.start()
+    runner.poll_and_execute()
+    cancellation.join(timeout=10)
+
+    assert cancelled_at and time.monotonic() - cancelled_at[0] < 3
+    assert coordinator.events == [], "Cancelled results and artifacts must not be submitted"
+    assert len(coordinator.leases) == 1, "A cancelled pod must exit instead of leasing another run"
+    assert coordinator.releases == [(CHUNK, "pod-test-1", TOKEN)]
+    assert ("POST", "/api/runners/pod-test-1/exit") in [(m, p) for m, p, _, _ in coordinator.requests]
+    assert _wait_until_gone(_read_pids(hang_env)) == [], "A cancelled pytest process or child survived"
+    assert not runner.GRID_TEST_DATA_PATH.exists()
+    assert list((tmp_path / "work" / "chunks").iterdir()) == []
+
+
+def test_a_stale_cancellation_for_another_chunk_does_not_stop_the_current_run(
+        runner, coordinator, hanging_snapshot, monkeypatch, keep_sigterm_handler):
+    monkeypatch.setattr(runner, "HEARTBEAT_SECONDS", 0.05)
+    coordinator.heartbeat_reply = {"status": "ok", "cancelled_chunk": "previous-chunk"}
+    coordinator.leases.append(make_lease(tests=(PASSES,)))
+
+    runner.poll_and_execute()
+
+    assert [e[0] for e in coordinator.events] == ["submit", "allure"]
+    assert coordinator.events[0][1]["results"][0]["success"] is True
+
+
+def test_an_invalid_heartbeat_is_reported_without_cancelling_the_run(
+        runner, coordinator, hanging_snapshot, monkeypatch, keep_sigterm_handler, capsys):
+    monkeypatch.setattr(runner, "HEARTBEAT_SECONDS", 0.05)
+    coordinator.heartbeat_reply = {"status": "ok", "cancelled_chunk": ["not-a-chunk-id"]}
+    coordinator.leases.append(make_lease(tests=(PASSES,)))
+
+    runner.poll_and_execute()
+
+    assert coordinator.events[0][1]["results"][0]["success"] is True
+    assert "Heartbeat failed (ValueError); retrying." in capsys.readouterr().out
+
+
+def test_a_cancelled_pod_exits_even_when_preparing_the_chunk_times_out(
+        runner, coordinator, monkeypatch, keep_sigterm_handler):
+    monkeypatch.setattr(runner, "HEARTBEAT_SECONDS", 0.05)
+    coordinator.heartbeat_reply = {"status": "ok", "cancelled_chunk": CHUNK}
+    coordinator.leases.extend([make_lease(), make_lease(chunk_id="another-run-chunk")])
+
+    def prepare_then_time_out(*args, cancelled, **kwargs):
+        assert cancelled.wait(timeout=2)
+        raise runner.requests.exceptions.Timeout("Snapshot preparation timed out")
+
+    monkeypatch.setattr(runner, "run_assigned_tests", prepare_then_time_out)
+
+    runner.poll_and_execute()
+
+    assert len(coordinator.leases) == 1
+    assert coordinator.events == []
+    assert coordinator.releases[0][0] == CHUNK
+    assert ("POST", "/api/runners/pod-test-1/exit") in [(m, p) for m, p, _, _ in coordinator.requests]
+
+
 # ---------------------------------------------------------------- configuration
 
 @pytest.mark.parametrize("value, expected", [
@@ -155,7 +227,7 @@ def test_the_timeout_comes_from_the_environment(monkeypatch, value, expected):
 def test_the_timeout_is_read_for_every_chunk(runner, monkeypatch):
     seen = []
 
-    def fake_run(args, env, cwd, timeout):
+    def fake_run(args, env, cwd, timeout, cancelled=None):
         seen.append(timeout)
         return chunk_runner.PytestOutcome(0, "", "")
 
@@ -228,6 +300,40 @@ def test_a_normal_run_is_unchanged(tmp_path):
 
     assert (ok.returncode, ok.stdout, ok.stderr, ok.timed_out) == (0, "out\n", "err\n", False)
     assert (failed.returncode, failed.timed_out) == (3, False)
+
+
+def test_waiting_for_cancellation_keeps_all_output_from_a_successful_run(tmp_path):
+    outcome = chunk_runner.run_pytest(
+        [sys.executable, "-c", "import time; print('before', flush=True); time.sleep(0.6); print('after')"],
+        dict(os.environ), tmp_path, 3, threading.Event(),
+    )
+
+    assert outcome.returncode == 0 and outcome.stdout == "before\nafter\n" and not outcome.timed_out
+
+
+def test_a_chunk_cancelled_before_launch_never_starts_pytest(tmp_path):
+    cancelled = threading.Event()
+    cancelled.set()
+
+    with pytest.raises(chunk_runner.ChunkCancelled):
+        chunk_runner.run_pytest([str(tmp_path / "missing-binary")], dict(os.environ), None, 30, cancelled)
+
+
+def test_cancellation_kills_the_process_tree_even_when_it_ignores_sigterm(tmp_path):
+    pids_file = tmp_path / "pids"
+    cancelled = threading.Event()
+
+    def cancel_after_the_tree_starts():
+        _read_pids(pids_file, 2)
+        cancelled.set()
+
+    cancellation = threading.Thread(target=cancel_after_the_tree_starts, daemon=True)
+    cancellation.start()
+    with pytest.raises(chunk_runner.ChunkCancelled):
+        chunk_runner.run_pytest([sys.executable, "-c", _tree_script(pids_file)], dict(os.environ), None, 60, cancelled)
+    cancellation.join(timeout=10)
+
+    assert _wait_until_gone(_read_pids(pids_file, 2)) == []
 
 
 def test_output_is_decoded_leniently(tmp_path):

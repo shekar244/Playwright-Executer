@@ -161,7 +161,7 @@ def test_headed_without_pytest_playwright_adds_no_flag_pytest_would_reject(runne
 def test_a_chunk_uses_the_live_view_only_while_it_is_alive(runner, monkeypatch):
     seen = []
     monkeypatch.setattr(runner.chunk_runner, "run_pytest",
-                        lambda args, env, cwd, timeout: seen.append(("--headed" in args, env.get("DISPLAY")))
+                        lambda args, env, cwd, timeout, cancelled=None: seen.append(("--headed" in args, env.get("DISPLAY")))
                         or runner.chunk_runner.PytestOutcome(0, "", ""))
     monkeypatch.setattr(runner, "pytest_playwright_available", lambda: True)
 

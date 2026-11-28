@@ -134,7 +134,7 @@ function _gridRenderArgs(defs) {
   _gList(defs).forEach(d => {
     if (!d || typeof d.flag !== 'string' || d.visible === false) return;
     const field = document.createElement('div');
-    field.className = 'field';
+    field.className = `field grid-arg-${d.kind === 'switch' ? 'switch' : 'choice'}`;
     const label = document.createElement('label');
     label.textContent = `${d.label || d.flag} `;
     const hint = document.createElement('span');
@@ -253,12 +253,19 @@ async function gridStartRun() {
 
 async function gridCancelRun(runId) {
   const msg = document.getElementById('gridStartMsg');
-  if (!confirm(`Cancel ${runId}?\n\nChunks still waiting in the queue are dropped. A chunk that is already running ` +
-               'finishes on its pod, but its results are discarded. Finished chunks keep their results.')) return;
+  if (!confirm(`Cancel ${runId}?\n\nQueued chunks are dropped. Active runner pods stop their tests and shut down ` +
+              'on their next heartbeat. Finished chunks keep their results.')) return;
   try {
     const out = await _gFetch(`/api/grid/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
     msg.className = 'grid-msg';
-    msg.textContent = `Cancelled ${runId}: ${_gNum(out.cancelled_chunks)} chunk(s) stopped`;
+    const count = _gNum(out.cancelled_chunks);
+    msg.textContent = `Cancelled ${runId}: ${count} chunk(s) cancelled`;
+    if (count && out.shutdown_requested === true) {
+     msg.textContent += '. Active pods are shutting down on their next heartbeat.';
+    } else if (count) {
+     msg.className = 'grid-msg err';
+     msg.textContent += '. This coordinator cannot stop active pods; update the coordinator and runner images.';
+    }
   } catch (e) {
     msg.className = 'grid-msg err'; msg.textContent = `Could not cancel ${runId}: ${e.message}`;
   }

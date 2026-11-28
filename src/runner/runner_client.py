@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
 
@@ -27,7 +28,7 @@ RUNNER_ID = os.getenv("RUNNER_ID") or socket.gethostname()
 # leases chunks that were queued for this browser.
 BROWSER = os.getenv("BROWSER", "edge").lower()
 MAX_PARALLEL = 3
-HEARTBEAT_SECONDS = 15
+HEARTBEAT_SECONDS = 5
 LOG_LIMIT = 20000  # keep stored pytest output bounded
 
 HEADERS = {"X-API-Token": os.environ["GRID_API_TOKEN"]} if os.getenv("GRID_API_TOKEN") else {}
@@ -41,6 +42,7 @@ TEST_DATA_MAX_BYTES = 100 * 1024 * 1024
 TEST_DATA_MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 GRID_TEST_DATA_PATH = Path("/tmp/grid_test_data")
 ALLURE_UPLOAD_BACKOFF = (2, 5)  # seconds slept between the upload attempts
+PLAYWRIGHT_UPLOAD_BACKOFF = (2, 5)
 _ATTACHMENT_RE = re.compile(r"-attachment(\..*)?$")
 _live = None  # live_view.LiveView while this pod serves a live view (GRID_LIVE_VIEW=1), else None
 
@@ -58,6 +60,13 @@ def _allure_max_bytes() -> int:
         return int(os.getenv("GRID_ALLURE_MAX_BYTES", "52428800"))
     except ValueError:
         return 52428800
+
+
+def _playwright_max_bytes() -> int:
+    try:
+        return int(os.getenv("GRID_PLAYWRIGHT_MAX_BYTES", str(200 * 1024 * 1024)))
+    except ValueError:
+        return 200 * 1024 * 1024
 
 
 def _log(message: str) -> None:
@@ -212,7 +221,7 @@ def pytest_playwright_available() -> bool:
 
 def build_pytest_args(tests: list[str], snapshot: bool = False, alluredir: str | None = None,
                       cache_dir: str | None = None, headed: bool = False,
-                      extra: list[str] | None = None) -> list[str]:
+                      extra: list[str] | None = None, output_dir: str | None = None) -> list[str]:
     # Execute up to 3 tests concurrently in separate browser instances via pytest-xdist
     runner_count = min(len(tests), MAX_PARALLEL)
     args = [sys.executable, "-m", "pytest", "-v", f"-n={runner_count}"]
@@ -227,6 +236,9 @@ def build_pytest_args(tests: list[str], snapshot: bool = False, alluredir: str |
         args.append("--headed")  # pytest-playwright's page/browser fixtures; others read HEADLESS=false
     if extra:
         args += extra  # the run's admin-configured options (pytest_args.words: already checked)
+    if snapshot and output_dir and pytest_playwright_available():
+        # pytest-playwright writes trace.zip and video files below this isolated per-chunk folder.
+        args.append(f"--output={output_dir}")
     # "--" keeps every test id a positional argument, never a pytest option.
     return args + ["--"] + tests
 
@@ -244,7 +256,8 @@ def _chunk_result(tests, environment, success, duration, test_results, stdout, s
     }
 
 
-def _run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args=None) -> dict:
+def _run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args=None,
+               playwright_dir=None, cancelled: threading.Event | None = None) -> dict:
     """pytest for one chunk under GRID_CHUNK_TIMEOUT_SECONDS; a timeout is a failed chunk, not a crash."""
     try:
         extra = extra_args.words(pytest_args)
@@ -252,15 +265,17 @@ def _run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args=None) 
         return _chunk_result(tests, environment, False, 0.0, [], "", f"Invalid pytest arguments for this run: {e}")
     with tempfile.TemporaryDirectory() as tmp:
         results_file = os.path.join(tmp, "results.json")
+        if playwright_dir:
+            Path(playwright_dir).mkdir(parents=True, exist_ok=True)
         view = _live if _live is not None and _live.alive() else None
         env = build_test_env(environment, results_file, snapshot, view)
         args = build_pytest_args(tests, snapshot, allure_dir, os.path.join(tmp, "cache"),
-                                 headed=view is not None, extra=extra)
+                                 headed=view is not None, extra=extra, output_dir=playwright_dir)
         timeout = chunk_runner.chunk_timeout_seconds()
 
         start_time = time.time()
         try:
-            outcome = chunk_runner.run_pytest(args, env, cwd, timeout)
+            outcome = chunk_runner.run_pytest(args, env, cwd, timeout, cancelled)
         except OSError as e:  # e.g. the snapshot disappeared; report it instead of dying
             return _chunk_result(tests, environment, False, 0.0, [], "", f"Could not start pytest ({type(e).__name__})")
         duration = round(time.time() - start_time, 2)
@@ -282,7 +297,9 @@ def _run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args=None) 
 def run_assigned_tests(tests: list[str], environment: str = "", repo: str | None = None,
                        sha: str | None = None, allure_dir: str | None = None, pytest_args=None,
                        test_data_chunk_id: str | None = None,
-                       lease_token: str | None = None) -> list[dict]:
+                       lease_token: str | None = None,
+                       playwright_dir: str | None = None,
+                       cancelled: threading.Event | None = None) -> list[dict]:
     """Run one chunk. Without repo/sha: the tests baked into the image, from the working directory.
 
     With repo/sha: from that snapshot (cwd = the snapshot) and, when allure_dir is given and
@@ -305,7 +322,9 @@ def run_assigned_tests(tests: list[str], environment: str = "", repo: str | None
                 return [_chunk_result(tests, environment, False, 0.0, [], "", message)]
             if allure_dir:
                 os.makedirs(allure_dir, exist_ok=True)
-        return [_run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args)]
+            if playwright_dir:
+                os.makedirs(playwright_dir, exist_ok=True)
+        return [_run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args, playwright_dir, cancelled)]
     finally:
         if cwd is not None:
             code_download.discard_snapshot(cwd, _work_dir())  # never reused; a volume path is left alone
@@ -405,20 +424,101 @@ def publish_allure(chunk_id: str, allure_dir: str, lease_token: str | None = Non
         _log(f"Allure upload skipped for {chunk_id}: {type(e).__name__}: {e}")
 
 
+# -------------------------------------------------------------- Playwright artifacts
+
+def _playwright_artifact_paths(directory: str) -> list[Path]:
+    root = Path(directory)
+    if not root.is_dir():
+        return []
+    found = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        name, suffix = path.name.lower(), path.suffix.lower()
+        if name == "trace.zip" or suffix in (".webm", ".mp4"):
+            found.append(path)
+    return found
+
+
+def pack_playwright(directory: str, max_bytes: int) -> bytes | None:
+    """Pack pytest-playwright traces and videos with paths relative to its output directory."""
+    root, files, buf, count = Path(directory), [], _CappedBuffer(max_bytes), 0
+    files = _playwright_artifact_paths(directory)
+    if not files:
+        return None
+    try:
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for path in files:
+                info = tar.gettarinfo(str(path), arcname=path.relative_to(root).as_posix())
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                info.mode = 0o644
+                with open(path, "rb") as stream:
+                    tar.addfile(info, stream)
+                count += 1
+    except _TooBig:
+        _log(f"Playwright traces/videos exceed {max_bytes} bytes; skipping the upload.")
+        return None
+    return buf.getvalue() if count else None
+
+
+def upload_playwright(chunk_id: str, data: bytes, attempts: int = 3, backoff=None,
+                      lease_token: str | None = None) -> bool:
+    """Upload a chunk's bounded Playwright artifact bundle; failures never fail the test chunk."""
+    backoff = PLAYWRIGHT_UPLOAD_BACKOFF if backoff is None else backoff
+    url = f"{COORDINATOR_URL}/api/chunks/{quote(str(chunk_id), safe='')}/playwright"
+    headers = {**leasing.with_token(HEADERS, lease_token), "Content-Type": "application/gzip"}
+    for attempt in range(1, attempts + 1):
+        try:
+            response = requests.put(
+                url, data=data, headers=headers, timeout=(10, 300), allow_redirects=False
+            )
+            if response.ok:
+                _log(f"Uploaded Playwright traces/videos for {chunk_id} ({len(data)} bytes).")
+                return True
+            _log(f"Playwright artifact upload attempt {attempt}/{attempts} failed: HTTP {response.status_code}")
+            if response.status_code in (400, 401, 403, 404, 409, 413):
+                return False
+        except requests.exceptions.RequestException as exc:
+            _log(f"Playwright artifact upload attempt {attempt}/{attempts} failed: {type(exc).__name__}")
+        if attempt < attempts and backoff:
+            time.sleep(backoff[min(attempt - 1, len(backoff) - 1)])
+    _log(f"Giving up on the Playwright artifact upload for {chunk_id}; results were already submitted.")
+    return False
+
+
+def publish_playwright(chunk_id: str, directory: str, lease_token: str | None = None) -> None:
+    try:
+        data = pack_playwright(directory, _playwright_max_bytes())
+        if data:
+            upload_playwright(chunk_id, data, lease_token=lease_token)
+    except Exception as exc:
+        _log(f"Playwright artifact upload skipped for {chunk_id}: {type(exc).__name__}: {exc}")
+
+
 # ---------------------------------------------------------------- coordinator protocol
 
-def start_heartbeat() -> threading.Event:
-    """Tell the coordinator this pod is alive, including while a long chunk is running."""
+def start_heartbeat(on_cancel: Callable[[str], None] | None = None) -> threading.Event:
+    """Keep the pod alive and deliver cancellation requests for its active chunk."""
     stop = threading.Event()
 
     def beat():
         while not stop.wait(HEARTBEAT_SECONDS):
             try:
-                requests.post(
+                response = requests.post(
                     f"{COORDINATOR_URL}/api/runners/{RUNNER_ID}/heartbeat", headers=HEADERS, timeout=5
                 )
-            except requests.exceptions.RequestException:
-                pass  # best effort; the next beat will try again
+                response.raise_for_status()
+                data = response.json()
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid heartbeat response")
+                chunk_id = data.get("cancelled_chunk")
+                if chunk_id is not None and (not isinstance(chunk_id, str) or not chunk_id):
+                    raise ValueError("Invalid heartbeat cancellation")
+                if chunk_id and on_cancel is not None and not stop.is_set():
+                    on_cancel(chunk_id)
+            except (requests.exceptions.RequestException, ValueError) as exc:
+                _log(f"Heartbeat failed ({type(exc).__name__}); retrying.")
 
     threading.Thread(target=beat, daemon=True).start()
     return stop
@@ -451,9 +551,9 @@ def report_exit() -> None:
 def submit_results(chunk_id: str, results: list[dict], lease_token: str | None = None) -> bool:
     """True once the coordinator recorded the results; False when it refuses them (HTTP 403).
 
-    403 means this pod no longer holds the chunk (released, requeued or leased again, so the lease
-    secret is stale): the results are dropped, without retries. Other failures are retried and,
-    when they persist, raise RuntimeError.
+    A cancelled-run rejection raises ChunkCancelled, including when pytest finishes before heartbeat.
+    Other 403s mean the lease is stale: drop the results without retries and carry on. Other failures
+    are retried and, when they persist, raise RuntimeError.
     """
     headers = leasing.with_token(HEADERS, lease_token)
     # Retry so a transient coordinator blip does not strand a completed chunk as "running".
@@ -466,7 +566,10 @@ def submit_results(chunk_id: str, results: list[dict], lease_token: str | None =
                 timeout=10,
             )
             if resp.status_code == 403:
-                print(f"[{RUNNER_ID}] Results for {chunk_id} were rejected ({leasing.rejection(resp, lease_token)}); "
+                reason = leasing.rejection(resp, lease_token)
+                if reason == "This chunk's run was cancelled":
+                    raise chunk_runner.ChunkCancelled
+                print(f"[{RUNNER_ID}] Results for {chunk_id} were rejected ({reason}); "
                       "this pod no longer holds the chunk. Dropping them.")
                 return False
             resp.raise_for_status()
@@ -492,8 +595,13 @@ def start_live_view() -> None:
 def poll_and_execute():
     print(f"[{RUNNER_ID}] Runner initialized ({BROWSER}). Polling {COORDINATOR_URL}...")
     start_live_view()
-    heartbeat_stop = start_heartbeat()
     in_flight = {"chunk_id": None, "lease_token": None}  # the chunk held right now, and its lease secret
+    current_cancel: tuple[str, threading.Event] | None = None
+
+    def cancel_chunk(chunk_id: str) -> None:
+        active = current_cancel
+        if active is not None and active[0] == chunk_id:
+            active[1].set()
 
     def on_sigterm(signum, frame):
         # Kubernetes sends SIGTERM on eviction / scale-in / rollout. Unwinding via SystemExit
@@ -502,9 +610,12 @@ def poll_and_execute():
         raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, on_sigterm)
+    heartbeat_stop = start_heartbeat(cancel_chunk)
     try:
         while True:
             try:
+                if current_cancel is not None and current_cancel[1].is_set():
+                    raise chunk_runner.ChunkCancelled
                 resp = requests.get(
                     f"{COORDINATOR_URL}/api/runner/lease",
                     params={"runner_id": RUNNER_ID, "browser": BROWSER, "lease_tokens": 1},
@@ -527,19 +638,31 @@ def poll_and_execute():
 
                 print(f"[{RUNNER_ID}] Leased {chunk_id}{code}{data_note}: {tests}")
                 in_flight.update(chunk_id=chunk_id, lease_token=token)
-                with tempfile.TemporaryDirectory(prefix="grid-allure-") as allure_dir:
+                cancelled = threading.Event()
+                current_cancel = (chunk_id, cancelled)
+                with tempfile.TemporaryDirectory(prefix="grid-allure-") as allure_dir, \
+                        tempfile.TemporaryDirectory(prefix="grid-playwright-") as playwright_dir:
                     args = (tests, "", repo, sha, allure_dir if (repo or sha) else None, pytest_args)
+                    output_dir = playwright_dir if (repo or sha) else None
                     if data.get("has_test_data") is True:
                         results = run_assigned_tests(
-                            *args, test_data_chunk_id=chunk_id, lease_token=token
+                            *args, test_data_chunk_id=chunk_id, lease_token=token,
+                            playwright_dir=output_dir, cancelled=cancelled,
                         )
                     else:
-                        results = run_assigned_tests(*args)
+                        results = run_assigned_tests(*args, playwright_dir=output_dir, cancelled=cancelled)
+                    if cancelled.is_set():
+                        raise chunk_runner.ChunkCancelled
                     accepted = submit_results(chunk_id, results, token)
                     in_flight.update(chunk_id=None, lease_token=None)
+                    current_cancel = None
                     if accepted and (repo or sha):  # after the results: never delays or fails the chunk
                         publish_allure(chunk_id, allure_dir, token)
+                        publish_playwright(chunk_id, playwright_dir, token)
 
+            except chunk_runner.ChunkCancelled:
+                _log(f"Chunk {in_flight['chunk_id']} was cancelled; tests stopped. Terminating runner pod cleanly.")
+                break
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
                 print(f"[{RUNNER_ID}] Coordinator unreachable or slow. Retrying in 3s...")
                 time.sleep(3)
@@ -547,6 +670,7 @@ def poll_and_execute():
                 print(f"[{RUNNER_ID}] Unexpected error: {e}")
                 sys.exit(1)
     finally:
+        current_cancel = None
         heartbeat_stop.set()
         if in_flight["chunk_id"]:
             release_chunk(in_flight["chunk_id"], in_flight["lease_token"])

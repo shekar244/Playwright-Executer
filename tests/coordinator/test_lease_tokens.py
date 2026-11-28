@@ -318,6 +318,11 @@ def test_the_lease_token_is_never_in_any_get_response(populated, coordinator, mo
               "/api/pods": ["/api/pods"], "/api/results/summary": ["/api/results/summary"],
               "/api/runs/{run_id}/report/info": [f"/api/runs/{RUN}/report/info"],
               "/api/runs/{run_id}/report": [f"/api/runs/{RUN}/report"],
+              "/api/runs/{run_id}/playwright": [f"/api/runs/{RUN}/playwright"],
+              "/api/chunks/{chunk_id}/playwright": ["/api/chunks/c-done/playwright"],
+              "/api/chunks/{chunk_id}/playwright/file": [
+                  "/api/chunks/c-done/playwright/file?path=missing/trace.zip"
+              ],
               "/api/code/{repo}/{sha}": ["/api/code/demo/" + "a" * 40],
               "/api/chunks/{chunk_id}/test-data": ["/api/chunks/c-run/test-data"],
               "/api/runners/{runner_id}/view": ["/api/runners/w1/view"]}

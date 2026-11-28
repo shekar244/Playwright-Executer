@@ -1,7 +1,6 @@
-"""Reading Grid runs for the dashboard: which run details may be kept for good (grid_data's cache).
+"""Reading Grid runs for the dashboard: bounded caching of run details.
 
-A pod uploads its Allure results AFTER its chunk is reported completed, so a run reads "completed" with
-has_allure=false for a moment. That moment must not be cached for ever.
+A runner uploads Allure and Playwright artifacts after reporting a chunk completed.
 """
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -55,7 +54,7 @@ def coordinator(monkeypatch, clock):
 # ── what counts as settled ────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("label, detail, settled", [
-    ("every chunk has its allure results", run([chunk(T0 - 5, True), chunk(T0 - 5, True)]), True),
+    ("every chunk has allure but may still upload traces", run([chunk(T0 - 5, True), chunk(T0 - 5, True)]), False),
     ("one chunk still lacks them, just finished", run([chunk(T0 - 5, True), chunk(T0 - 5, False)]), False),
     ("none has them, just finished", run([chunk(T0 - 5)]), False),
     ("none has them, finished long ago", run([chunk(T0 - 901)]), True),
@@ -66,7 +65,7 @@ def coordinator(monkeypatch, clock):
     ("a chunk is still pending", run([chunk(T0 - 5000, True)], pending=1), False),
     ("no chunk details and no timestamps", {"status": "completed", "chunks": {}}, False),
     ("no chunk details, run created long ago", {"status": "completed", "chunks": {}, "created_at": iso(T0 - 5000)}, True),
-    ("garbage chunk entries are ignored", run([chunk(T0 - 5, True), "junk", None, 7]), True),
+    ("garbage chunk entries are ignored", run([chunk(T0 - 5, True), "junk", None, 7]), False),
     ("has_allure must be a real true", run([dict(chunk(T0 - 5), has_allure="yes")]), False),
 ])
 def test_settled(label, detail, settled):
@@ -101,21 +100,24 @@ def test_a_run_inside_the_short_ttl_is_not_read_again(coordinator, clock):
     assert coordinator.calls == 1
 
 
-def test_once_every_chunk_has_its_allure_results_the_run_is_cached_for_good(coordinator, clock):
+def test_a_recent_run_with_allure_results_is_refreshed_for_later_artifacts(coordinator, clock):
     coordinator.detail = run([chunk(T0 - 1, True), chunk(T0 - 1, True)])
     grid_data.get_run("run-1")
-    coordinator.detail = run([chunk(T0 - 1, True)])                    # would be different if it were read again
-    clock.advance(10 * 24 * 3600)
+    coordinator.detail = run([chunk(T0 - 1, True)])
+    clock.advance(grid_data.LIVE_TTL_SECONDS + 0.1)
     detail, _ = grid_data.get_run("run-1")
-    assert len(detail["chunk_details"]) == 2 and coordinator.calls == 1
+    assert len(detail["chunk_details"]) == 1 and coordinator.calls == 2
 
 
-def test_a_run_whose_pods_never_upload_is_cached_for_good_after_the_grace_period(coordinator, clock):
+def test_an_old_run_is_cached_only_for_the_settled_ttl(coordinator, clock):
     coordinator.detail = run([chunk(T0 - 1000)])                       # older than 900 s already, nothing uploaded
     grid_data.get_run("run-1")
-    clock.advance(3600)
+    clock.advance(grid_data.SETTLED_TTL_SECONDS - 0.1)
     grid_data.get_run("run-1")
     assert coordinator.calls == 1
+    clock.advance(0.2)
+    grid_data.get_run("run-1")
+    assert coordinator.calls == 2
 
 
 def test_a_run_read_inside_the_grace_period_is_not_cached_for_good_when_the_grace_period_ends_later(coordinator, clock):
@@ -142,11 +144,11 @@ def test_the_grace_period_is_15_minutes():
 
 
 def test_fetch_details_serves_settled_runs_from_the_cache_and_rereads_the_others(coordinator, clock):
-    coordinator.detail = run([chunk(T0 - 1, True)])
+    coordinator.detail = run([chunk(T0 - 1000, True)])
     assert set(grid_data.fetch_details(["run-1"])) == {"run-1"}
-    coordinator.detail = run([chunk(T0 - 1, False)])
+    coordinator.detail = run([chunk(T0 - 1000, False)])
     clock.advance(10)
-    assert grid_data.fetch_details(["run-1"])["run-1"]["chunk_details"][0]["has_allure"] is True      # cached for good
+    assert grid_data.fetch_details(["run-1"])["run-1"]["chunk_details"][0]["has_allure"] is True
     assert coordinator.calls == 1
 
 

@@ -69,6 +69,12 @@ Add `grid-coordinator-url` and `grid-api-token` to `amplify-secrets`. The coordi
 
 Files uploaded in **Test Data → Grid test data** remain on the Amplify PVC under the user's workspace. Each Grid run snapshots them onto the coordinator PVC, then each runner extracts its chunk copy to `/tmp/grid_test_data` and removes it afterward. No extra runner PVC is required. Deploy Amplify, coordinator and runner images together for this contract.
 
+The coordinator's existing `coordinator-data` volume also stores pytest-playwright traces and videos under `/data/playwright`. No new database table or PVC is required; the reporting Dashboard serves those files through short-lived signed URLs and retains them with the coordinator's artifact policy.
+
+Grid cancellation requires updated coordinator and runner images for every browser (`cancel-running` capability).
+An active runner stops its pytest/browser process group on the next heartbeat (every 5 seconds) and exits cleanly;
+pod removal follows the Job's retention/TTL. No pod-delete RBAC permission or database migration is needed.
+
 Use `k8s/deploy-grid.sh` to build/push the coordinator and runner images and apply these manifests when a registry and namespace are configured.
 
 The first account to register becomes the admin. To promote another user later (they must have registered first):

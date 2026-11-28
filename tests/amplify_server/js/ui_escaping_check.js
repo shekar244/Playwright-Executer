@@ -1,5 +1,5 @@
 // Feeds hostile data (what a pod's test code, a coordinator or a git folder name could send) to the real
-// rendering code of static/js/grid.js and static/js/dashboard.js, in a stub DOM, and checks the HTML it
+// rendering code of static/js/grid.js, static/js/dashboard.js and static/js/scheduler.js, in a stub DOM, and checks the HTML it
 // produces: only known tags and attributes, no event-handler attributes, no unescaped markup from the data.
 // Run by test_ui_escaping.py:  node ui_escaping_check.js <path to amplify/static/js>
 'use strict';
@@ -23,7 +23,7 @@ const ESCAPED_MARK = '&lt;img src=x onerror=window.__xss=1&gt;';
 
 // ── HTML audit ────────────────────────────────────────────────────────────────
 
-const TAGS = new Set(['tr', 'td', 'th', 'span', 'a', 'button', 'div', 'ul', 'li', 'br', 'label', 'input', 'option',
+const TAGS = new Set(['tr', 'td', 'th', 'span', 'strong', 'a', 'button', 'div', 'ul', 'li', 'br', 'label', 'input', 'option',
   'details', 'summary', 'table', 'thead', 'tbody', 'i']);
 const ATTR_OK = /^(class|title|style|href|value|type|checked|selected|open|disabled|colspan|tabindex|aria-[a-z]+|data-[a-z-]+)$/;
 const TAG_RE = /<(\/?)([a-z][a-z0-9]*)((?:\s+[a-z][a-z0-9-]*(?:="[^"<>]*")?)*)\s*\/?>/y;
@@ -72,7 +72,8 @@ function makeContext(files) {
       addEventListener() {}, appendChild(child) { this.children.push(child); },
       append(...children) { this.children.push(...children); }, replaceChildren(...children) { this.children = [...children]; },
       contains(node) { return this.children.includes(node); },
-      remove() {}, scrollIntoView() {}, focus() {}, select() {},
+      remove() {}, removeAttribute(name) { if (name === 'src') this.src = ''; },
+      scrollIntoView() {}, focus() {}, select() {}, pause() {}, load() {},
       getAttribute: (name) => attributes[name] ?? null,
       setAttribute: (name, value) => { attributes[name] = String(value); },
       querySelectorAll: () => [], querySelector: () => null, closest: () => null, matches: () => false,
@@ -209,6 +210,22 @@ async function checkGrid() {
   });
   if (cancelled[0] !== H3 || opened.length > 1) problems.push('grid cancel: a click on Cancel must pass the exact id on and must not also open the run');
 
+  for (const shutdown of [true, undefined]) {
+    const notice = makeContext({ respond: () => json({ cancelled_chunks: 1, shutdown_requested: shutdown }) });
+    load(notice.ctx, 'grid.js');
+    notice.ctx.confirm = () => true;
+    notice.ctx._gridLoadRuns = async () => {};
+    notice.ctx._gridLoadPods = async () => {};
+    await evalIn(notice.ctx, "gridCancelRun('cancel-run')");
+    const message = notice.els.gridStartMsg.textContent;
+    if (shutdown === true && !message.includes('shutting down on their next heartbeat')) {
+      problems.push('grid cancel: acknowledge pending pod shutdown instead of claiming the pod already stopped');
+    }
+    if (shutdown !== true && (!message.includes('cannot stop active pods') || notice.els.gridStartMsg.className !== 'grid-msg err')) {
+      problems.push('grid cancel: an older coordinator must explicitly warn that it cannot stop active pods');
+    }
+  }
+
   // Live view: a button only for pods that say live_view === true (and, in the run detail, only on a running chunk of
   // such a pod); the pod name travels in a data attribute and a click passes it on exactly, without opening the run.
   const livePods = attr(parts.pods, 'data-grid-live');
@@ -249,10 +266,10 @@ async function checkGrid() {
 
 // ── dashboard.js ──────────────────────────────────────────────────────────────
 
-function checkDashboard() {
+async function checkDashboard() {
   const [H0, H1, H2, H3, H4, H5] = HOSTILE_TEXT;
   const files = { respond: () => json({}) };
-  const { ctx, els } = makeContext(files);
+  const { ctx, els, listeners } = makeContext(files);
   load(ctx, 'dashboard.js');
   evalIn(ctx, "_dEl('dashPodToggle').setAttribute('aria-expanded', 'false')");
   evalIn(ctx, "_dEl('dashPodView').hidden = true");
@@ -287,9 +304,31 @@ function checkDashboard() {
       pods: [], totals: { passed: 1, failed: 0, broken: 0, skipped: 0 }, repo: '', sha: '', has_report: false }])})`);
   evalIn(ctx, `_renderTestReports(${JSON.stringify([
     { name: H0, last_outcome: H1, last_duration_s: n, browsers: [H0, H1], runs: 2, executions: 3,
-      passed: 1, failed: 1, broken: 0, pass_rate: 33, last_run_ms: n, last_run_id: H2,
+      passed: 1, failed: 1, broken: 0, pass_rate: 33, last_run_ms: n, last_run_id: H2, last_source: 'grid',
+      last_trace_count: 1, last_video_count: 1,
       run_reports: [{ run_id: H3, source: H4, uid: H0, browser: H1, outcome: H2 }] },
   ])})`);
+  const reportArtifactIds = [...els.dashTestReportBody.innerHTML.matchAll(/data-artifacts-run="([^"]*)"/g)]
+    .map(match => unescape(match[1]));
+  if (reportArtifactIds.length !== 1 || reportArtifactIds[0] !== H2) {
+    problems.push('dashboard test reports: the latest run must link to its available artifacts');
+  }
+  const reportClicks = [];
+  ctx.dashViewReport = (id, uid, source) => reportClicks.push([id, uid, source]);
+  listeners.click({
+    target: { closest: (sel) => sel === '#page-dashboard' ? {}
+      : sel === '[data-report-run]' ? { dataset: { reportRun: H3, reportUid: H0, reportSource: H4 } } : null },
+  });
+  if (JSON.stringify(reportClicks) !== JSON.stringify([[H3, H0, H4]])) {
+    problems.push('dashboard test reports: the existing report link must still open its report');
+  }
+  const artifactClicks = [];
+  ctx.dashOpenArtifacts = (id) => artifactClicks.push(id);
+  listeners.click({
+    target: { closest: (sel) => sel === '#page-dashboard' ? {}
+      : sel === '[data-artifacts-run]' ? { dataset: { artifactsRun: H2 } } : null },
+  });
+  if (artifactClicks[0] !== H2) problems.push('dashboard test reports: artifact click lost the run id');
   evalIn(ctx, '_dash.canDeleteRuns = true');
   evalIn(ctx, `_renderRuns(${JSON.stringify([
     { id: H3, source: H0, started_ms: 1700000000000, environment: H1, browsers: [H0], status: H4, duration_s: 3,
@@ -305,11 +344,16 @@ function checkDashboard() {
     sha: H3, started_ms: n, duration_s: n, has_report: true }, chunks: [chunk], hidden_chunks: 0 })}, 'grid', ${JSON.stringify(H3)})`);
   evalIn(ctx, `_dash.logs = { stdout: '', stderr: '', tests: ${JSON.stringify([{ nodeid: H0, outcome: H1, duration: n, message: H2 },
     { nodeid: H3, outcome: H4, duration: [1], message: { a: 1 } }])} }; dashLogTab('tests')`);
+  evalIn(ctx, `_dash.artifacts = ${JSON.stringify([
+    { kind: 'trace', name: H0, browser: H1, chunk: H2, size: n, url: '/playwright-artifact/token' },
+    { kind: 'video', name: H3, browser: H4, chunk: H5, size: n, url: '/playwright-artifact/video' },
+  ])}; _dashRenderArtifactList()`);
 
-  const parts = { pods: els.dashPodBody.innerHTML, runs: els.dashRunBody.innerHTML,
+  const parts = { pods: els.dashPodBody.innerHTML, runs: els.dashRunBody.innerHTML, runPicker: els.dashRunPicker.innerHTML,
     testReports: els.dashTestReportBody.innerHTML, kpis: els.dashKpis.innerHTML,
     banner: els.dashBanner.innerHTML, chips: els.dashChips.innerHTML, filters: els.dfEnv.innerHTML + els.dfBrowser.innerHTML + els.dfPod.innerHTML,
-    chunks: els.dashChunkBody.innerHTML, logTests: els.dashLogTests.innerHTML };
+    chunks: els.dashChunkBody.innerHTML, logTests: els.dashLogTests.innerHTML,
+    artifacts: els.dashArtifactList.innerHTML };
   for (const [name, html] of Object.entries(parts)) {
     if (!html && name !== 'chips') problems.push(`dashboard ${name}: nothing was rendered`);
     audit(html, `dashboard ${name}`);
@@ -337,30 +381,203 @@ function checkDashboard() {
       || els.dashTestReportToggle.textContent !== '▶ Expand') {
     problems.push('dashboard test reports: collapse did not hide the report view');
   }
+
+  const noTrace = { id: 'without-trace', source: 'grid', started_ms: 1700000000000, environment: 'qa',
+    browsers: ['chromium'], status: 'passed', duration_s: 3, pods: ['pw-1'],
+    totals: { passed: 1, failed: 0, broken: 0, skipped: 0 }, has_report: true, trace_count: 0, video_count: 0 };
+  const withTrace = { ...noTrace, id: 'with-trace', trace_count: 1 };
+  const videoOnly = { ...noTrace, id: 'video-only', video_count: 1 };
+  evalIn(ctx, `_renderRuns(${JSON.stringify([noTrace, withTrace, videoOnly])})`);
+  const picker = evalIn(ctx, "_dEl('dashRunPicker')");
+  const runArtifactIds = [...els.dashRunBody.innerHTML.matchAll(/data-artifacts-run="([^"]*)"/g)]
+    .map(match => unescape(match[1]));
+  if (!picker.innerHTML.includes('without-trace') || !picker.innerHTML.includes('with-trace')
+      || JSON.stringify(runArtifactIds) !== JSON.stringify(['with-trace', 'video-only'])) {
+    problems.push('dashboard runs: a run without artifacts must remain selectable without a trace button');
+  }
+  const videoRow = els.dashRunBody.innerHTML.match(/<tr[^>]*data-id="video-only"[\s\S]*?<\/tr>/)?.[0] || '';
+  if (!videoRow.includes('1 video') || !videoRow.includes('Delete videos') || videoRow.includes('Delete traces')) {
+    problems.push('dashboard runs: video-only artifacts must not be presented as traces');
+  }
+  const selected = [];
+  ctx.dashOpenRun = (source, id) => selected.push([source, id]);
+  picker.value = 'grid:without-trace';
+  if (evalIn(ctx, "typeof dashSelectRun === 'function'")) evalIn(ctx, 'dashSelectRun()');
+  picker.value = 'grid:with-trace';
+  if (evalIn(ctx, "typeof dashSelectRun === 'function'")) evalIn(ctx, 'dashSelectRun()');
+  if (JSON.stringify(selected) !== JSON.stringify([['grid', 'without-trace'], ['grid', 'with-trace']])) {
+    problems.push('dashboard runs: selecting a run must open its details');
+  }
+
+  evalIn(ctx, `_renderTestReports(${JSON.stringify([{
+    name: 'test without trace', last_outcome: 'passed', browsers: ['chromium'], runs: 1, executions: 1,
+    passed: 1, failed: 0, broken: 0, pass_rate: 100, last_run_ms: 1700000000000,
+    last_run_id: 'without-trace', last_source: 'grid', last_trace_count: 0, last_video_count: 0,
+    run_reports: [],
+  }])})`);
+  if (els.dashTestReportBody.innerHTML.includes('data-artifacts-run')
+      || !els.dashTestReportBody.innerHTML.includes('data-detail-run="without-trace"')) {
+    problems.push('dashboard test reports: runs without traces must still open, without an artifact link');
+  }
+  evalIn(ctx, `_renderTestReports(${JSON.stringify([{
+    name: 'video only', last_outcome: 'passed', browsers: ['chromium'], runs: 1, executions: 1,
+    passed: 1, failed: 0, broken: 0, pass_rate: 100, last_run_ms: 1700000000000,
+    last_run_id: 'video-only', last_source: 'grid', last_trace_count: 0, last_video_count: 1,
+    run_reports: [],
+  }])})`);
+  if (!els.dashTestReportBody.innerHTML.includes('Run videos') || els.dashTestReportBody.innerHTML.includes('Run traces')) {
+    problems.push('dashboard test reports: video-only runs must not show a trace link');
+  }
+
+  const overview = {
+    runs: [{ ...noTrace, id: 'new-run', updated_ms: Date.now() }],
+    kpis: { runs: 1, total: 1, running: 0 },
+    sources: { grid: { reachable: true } }, facets: {},
+    truncated: false, grid_runs_capped: 0, grid_runs_skipped: 0, grid_list_incomplete: false,
+  };
+  const filtered = makeContext({ respond: () => json(overview) });
+  load(filtered.ctx, 'dashboard.js');
+  for (const name of ['_renderFilters', '_renderBanner', '_renderKpis', '_renderPods',
+    '_renderRuns', '_renderTestReports', '_renderCharts']) filtered.ctx[name] = () => {};
+  const delays = [];
+  filtered.ctx.setTimeout = (_callback, delay) => { delays.push(delay); return 1; };
+  evalIn(filtered.ctx, `_dash.ready = true; _dash.open = { source: 'grid', id: 'old-run' }`);
+  await evalIn(filtered.ctx, 'loadDashboard()');
+  if (evalIn(filtered.ctx, '_dash.open') !== null || filtered.els.dashDetail.style.display !== 'none') {
+    problems.push('dashboard runs: an old run excluded by the current filters must not stay open');
+  }
+  if (filtered.calls.fetches.some(url => url.includes('/api/dashboard/run/grid/old-run'))) {
+    problems.push('dashboard runs: an excluded run must not be reloaded after filtering');
+  }
+  if (!delays.includes(15000)) {
+    problems.push('dashboard runs: recently completed Grid runs must be refreshed while artifacts arrive');
+  }
+
+  const pending = [];
+  const switching = makeContext({ respond: url => new Promise(resolve => pending.push({ url, resolve })) });
+  load(switching.ctx, 'dashboard.js');
+  const rendered = [];
+  switching.ctx._renderDetail = data => rendered.push(data.marker);
+  const first = evalIn(switching.ctx, "dashOpenRun('grid', 'first', false)");
+  const second = evalIn(switching.ctx, "dashOpenRun('grid', 'second', false)");
+  const third = evalIn(switching.ctx, "dashOpenRun('grid', 'first', false)");
+  pending[2].resolve(json({ marker: 'latest first' }));
+  await third;
+  pending[0].resolve(json({ marker: 'stale first' }));
+  pending[1].resolve(json({ marker: 'stale second' }));
+  await Promise.all([first, second]);
+  if (JSON.stringify(rendered) !== JSON.stringify(['latest first'])) {
+    problems.push('dashboard runs: late responses must not overwrite the newly selected run');
+  }
+
+  const artifactRequests = [];
+  const modal = makeContext({ respond: url => new Promise(resolve => artifactRequests.push({ url, resolve })) });
+  modal.ctx.URL = URL;
+  modal.ctx.location = { href: 'http://localhost:8080/' };
+  load(modal.ctx, 'dashboard.js');
+  modal.els.dashArtifactDelete.disabled = false;
+  modal.els.dashArtifactDelete.textContent = 'Delete traces';
+  const loading = evalIn(modal.ctx, "dashOpenArtifacts('video-only')");
+  if (!modal.els.dashArtifactDelete.disabled || modal.els.dashArtifactDelete.textContent !== 'Delete artifacts') {
+    problems.push('dashboard artifacts: deletion must be disabled until the selected run is loaded');
+  }
+  if (modal.els.dashArtifactNewTab.style.display !== 'none' || modal.els.dashArtifactDownload.style.display !== 'none') {
+    problems.push('dashboard artifacts: previous artifact links must be hidden until the selected run is loaded');
+  }
+  artifactRequests[0].resolve(json({
+    chunks: [{ chunk_id: 'chunk', browser: 'chromium', files: [
+      { kind: 'video', name: 'video.webm', size: 12, url: '/playwright-artifact/video' },
+    ] }], trace_count: 0, video_count: 1, bytes: 12,
+  }));
+  await loading;
+  if (modal.els.dashArtifactDelete.disabled || modal.els.dashArtifactDelete.textContent !== 'Delete videos') {
+    problems.push('dashboard artifacts: a video-only run must offer deletion of videos, not traces');
+  }
+  if (modal.els.dashArtifactNewTab.style.display === 'none' || modal.els.dashArtifactDownload.style.display === 'none') {
+    problems.push('dashboard artifacts: selected video links must become visible');
+  }
+  const empty = evalIn(modal.ctx, "dashOpenArtifacts('empty-run')");
+  artifactRequests[1].resolve(json({ chunks: [], trace_count: 0, video_count: 0, bytes: 0 }));
+  await empty;
+  if (!modal.els.dashArtifactDelete.disabled || modal.els.dashArtifactNewTab.style.display !== 'none' ||
+      modal.els.dashArtifactDownload.style.display !== 'none') {
+    problems.push('dashboard artifacts: an empty run must not offer stale artifact actions');
+  }
 }
 
-function checkScheduler() {
+async function checkScheduler() {
   const [H0, H1, H2, H3] = HOSTILE_TEXT;
-  const { ctx, els } = makeContext({ respond: () => json({}) });
+  const owned = {
+    id: 'owned', name: H1, owner_username: H0, is_owner: true, selection_count: 1, enabled: true,
+    calendar: { enabled: true, timezone: 'UTC', weekdays: [0], times: ['09:00'] },
+    hook: { enabled: true, has_secret: true, token_hint: H3 }, config: { tests: [H0] },
+    next_run: '2026-11-25T09:00:00+00:00',
+  };
+  const shared = {
+    id: 'shared', name: 'Shared schedule', owner_username: H2, is_owner: false, selection_count: 3, enabled: true,
+    calendar: { enabled: true, timezone: 'UTC', weekdays: [1], times: ['10:00'] },
+    hook: { enabled: true, has_secret: true }, next_run: '2026-11-25T10:00:00+00:00',
+  };
+  let jobs = [owned, shared];
+  const { ctx, els, calls } = makeContext({ respond: (url) => {
+    if (url === '/api/scheduler/jobs') return json({ jobs });
+    if (url.startsWith('/api/scheduler/executions')) return json({ executions: [] });
+    return json({});
+  } });
   load(ctx, 'scheduler.js');
-  evalIn(ctx, `_sJobs = ${JSON.stringify([
-    { id: H0, name: H1, enabled: true, calendar: { enabled: true, timezone: H2, weekdays: [0], times: ['09:00'] },
-      hook: { enabled: true, has_secret: true, token_hint: H3 }, config: { tests: [H0] }, next_run: '2026-11-25T09:00:00+00:00' }
-  ])}; _sRenderList();`);
+  evalIn(ctx, `_sJobs = ${JSON.stringify(jobs)}; _sRenderList();`);
   evalIn(ctx, `_sExecutions = ${JSON.stringify([
-    { id: H2, job_name: H0, trigger_type: H1, created_at: '2026-11-25T09:00:00+00:00',
+    { id: H2, job_name: H0, owner_username: H1, is_owner: true, trigger_type: H1, created_at: '2026-11-25T09:00:00+00:00',
       status: 'completed', run_id: H2, run_status: 'completed', error: H3,
-      notification_status: 'failed', notification_error: H3 }
+      notification_status: 'failed', notification_error: H3 },
+    { id: 'shared-execution', job_name: 'Shared schedule', owner_username: H2, is_owner: false,
+      status: 'failed', notification_status: 'failed', has_error: true, has_notification_error: true },
   ])}; _sRenderExecutions();`);
   const text = (node) => [node?.textContent || '', ...(node?.children || []).map(text)].join('');
   if (!text(els.schedList).includes(H1)) problems.push('scheduler list: hostile schedule name was not rendered as text');
   if (!text(els.schedList).includes('Run now')) problems.push('scheduler list: schedule cards lack Run now');
+  const ownedActions = els.schedList.children[0]?.children[1];
+  const sharedActions = els.schedList.children[1]?.children[1];
+  if (ownedActions?.children[0]?.textContent !== `Scheduled by ${H0}` || ownedActions?.children[1]?.disabled) {
+    problems.push('scheduler list: the owner name or enabled owner action is missing');
+  }
+  if (sharedActions?.children[0]?.textContent !== `Scheduled by ${H2}` || !sharedActions?.children[1]?.disabled) {
+    problems.push('scheduler list: the other owner name or disabled action is missing');
+  }
   if (!text(els.schedExecutionBody).includes(H3)) problems.push('scheduler executions: hostile error was not rendered as text');
   if (!text(els.schedExecutionBody).includes(H2)) problems.push('scheduler executions: execution id was not rendered as text');
+  if (!text(els.schedExecutionBody).includes('Details available to the owner')) {
+    problems.push('scheduler executions: private error details were not identified as owner-only');
+  }
   if (!text(els.schedExecutionBody).includes('View report')) {
     problems.push('scheduler executions: completed Grid runs have no report action');
   }
   if ((els.schedList.children || []).some(node => node.innerHTML)) problems.push('scheduler list: unexpected HTML rendering');
+  evalIn(ctx, '_sSetEditor(_sJobs[1])');
+  if (!els.schedEditorCard.hidden || els.schedSharedCard.hidden || els.schedSharedOwner.textContent !== H2
+      || els.schedSharedSelections.textContent !== '3' || !els.schedSharedCalendar.textContent.includes('Tue · 10:00 · UTC')) {
+    problems.push('scheduler shared view: another user’s schedule was not rendered read-only');
+  }
+  evalIn(ctx, `_sMessage('Could not queue run', 'err')`);
+  if (els.schedSharedMessage.textContent !== 'Could not queue run' || els.schedSharedMessage.className !== 'sched-message err') {
+    problems.push('scheduler shared view: action errors were hidden');
+  }
+  if (calls.fetches.length) problems.push('scheduler shared view: it attempted to load the owner’s repository');
+  jobs = [owned, { ...shared, name: 'Updated schedule', selection_count: 4 }];
+  await evalIn(ctx, '_sRefreshData(true)');
+  if (els.schedSharedTitle.textContent !== 'Updated schedule' || els.schedSharedSelections.textContent !== '4') {
+    problems.push('scheduler shared view: refresh did not update the selected schedule');
+  }
+  evalIn(ctx, '_sSetEditor(_sJobs[0])');
+  if (els.schedEditorCard.hidden || !els.schedSharedCard.hidden || els.schedRunNow.disabled
+      || els.schedDelete.disabled || els.schedEditorOwner.textContent !== `Scheduled by ${H0}`) {
+    problems.push('scheduler owner view: the editable schedule and owner actions were not restored');
+  }
+  evalIn(ctx, '_sSetEditor()');
+  if (els.schedEditorCard.hidden || !els.schedSharedCard.hidden || !els.schedRunNow.disabled
+      || !els.schedDelete.disabled || els.schedEditorOwner.textContent) {
+    problems.push('scheduler new view: owner actions were not reset');
+  }
   evalIn(ctx, `_sArgDefs = ${JSON.stringify([
     { flag: '--env', label: H0, kind: 'choice', style: 'separate', values: ['int', 'prod'], default: 'int' },
     { flag: '--hidden', label: 'Hidden option', kind: 'choice', style: 'separate',
@@ -385,8 +602,8 @@ function checkScheduler() {
 (async () => {
   try {
     await checkGrid();
-    checkDashboard();
-    checkScheduler();
+    await checkDashboard();
+    await checkScheduler();
   } catch (e) {
     problems.push(`the check itself crashed: ${e && e.stack || e}`);
   }
