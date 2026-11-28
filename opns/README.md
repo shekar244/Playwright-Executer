@@ -253,11 +253,18 @@ The root [azure-pipelines.yml](../azure-pipelines.yml) can build/push only chang
 here. Queue it with `deploymentTarget=openshift`, set `OC_SERVER` plus secret `OC_TOKEN`, and use the
 `jfrog-docker-connection` Docker service connection (or rename the parameter). `forceDeployAll=true` is the
 explicit first-deploy/redeploy-all path; `forceBuildAll=true` also rebuilds every image. The deploy jobs preserve
-existing `playwright-db-credentials`, so the PostgreSQL login remains aligned with its PVC.
+existing `playwright-db-credentials`, so the PostgreSQL login remains aligned with its PVC. With `runnerBrowsers=auto`,
+OpenShift builds and deploys Edge, Chromium, Firefox and WebKit; a comma-separated `runnerBrowsers` overrides that
+list. On an existing installation, make sure the Edge image exists for the selected tag, or use `forceBuildAll=true`
+to build it: manifest-only deployments reuse an existing image tag.
 
 ```bash
 docker build -f Dockerfile.coordinator -t <registry>/playwright-coordinator:latest .
 docker push <registry>/playwright-coordinator:latest
+
+docker build --platform linux/amd64 -f Dockerfile.grid-runner --build-arg BROWSER=edge \
+  -t "<registry>/playwright-runner-edge:latest" .
+docker push "<registry>/playwright-runner-edge:latest"
 
 for browser in chromium firefox webkit; do
   docker build -f Dockerfile.grid-runner --build-arg BROWSER="$browser" \
@@ -267,12 +274,17 @@ done
 ```
 
 Add `grid-coordinator-url` and `grid-api-token` to `amplify-secrets`, then restart Amplify so the deployment receives the values. The Coordinator supports `dev, qa, perf, prod, qa3, qa4, int`.
+The Grid defaults to Edge; other browsers are also offered but require matching runners. Edge's image and Linux
+browser require an amd64 node; use an appropriate node selector on mixed-architecture clusters. Set `RUNNER_BROWSERS`
+for the one-command deploy script, or `runnerBrowsers` in the
+pipeline, to choose a different set of runners. If that set excludes Edge, change `DEFAULT_BROWSER` in
+`grid-02-coordinator.yaml` to a browser with a deployed runner before applying the coordinator manifest.
 
 Start runner pods as a manual batch Job:
 
 ```bash
 oc process -f opns/grid-03-runner-job.yaml \
-  -p BROWSER=chromium -p PARALLELISM=4 \
+  -p BROWSER=edge -p PARALLELISM=4 \
   -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
   | oc create -f -
 ```
@@ -281,7 +293,7 @@ For persistent runner pods on clusters **without KEDA** (`GRID_RUNNER_MODE=persi
 
 ```bash
 oc process -f opns/grid-03-runner-deployment.yaml \
-  -p BROWSER=chromium -p REPLICAS=1 \
+  -p BROWSER=edge -p REPLICAS=1 \
   -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
   | oc apply -f -
 ```
@@ -290,9 +302,24 @@ For KEDA autoscaling:
 
 ```bash
 oc process -f opns/grid-04-keda-scaledjob.yaml \
-  -p BROWSER=chromium -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
+  -p BROWSER=edge -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
   | oc apply -f -
 ```
+
+The runner templates default to Edge when `BROWSER` is omitted. Existing deployments are not changed until the
+updated manifests are applied; applying an Edge Deployment does not remove a previously deployed Chromium Deployment.
+To identify a running pod's configured browser and check the Edge binary:
+
+```bash
+oc get pods -l app=playwright-runner -L browser
+oc get nodes -L kubernetes.io/arch
+oc exec <edge-pod> -- printenv BROWSER
+oc exec <edge-pod> -- microsoft-edge-stable --version
+```
+
+Reload the Grid tab after the updated coordinator is deployed; Edge should be selected by default. The runner's `BROWSER`
+setting determines which chunks it leases; a test repository's own browser fixtures must also launch Edge for the
+test to use it.
 
 ### Step 10: Create Admin User
 

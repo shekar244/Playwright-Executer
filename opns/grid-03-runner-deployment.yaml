@@ -1,7 +1,7 @@
 # Persistent runner Deployment, one per browser, for OpenShift clusters without KEDA.
 # Render and apply with `oc process`:
 #   oc process -f opns/grid-03-runner-deployment.yaml \
-#     -p BROWSER=chromium -p REPLICAS=1 -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
+#     -p BROWSER=edge -p REPLICAS=1 -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
 #     | oc apply -f -
 # Images are named <REGISTRY>/playwright-runner-<BROWSER>:<IMAGE_TAG>.
 # Uses GRID_RUNNER_MODE=persistent so pods stay Running and poll for work when the queue is empty
@@ -16,7 +16,7 @@ parameters:
   value: artifactory.lipstack.orgnameus.com:443
 - name: BROWSER
   description: Browser this runner runs (edge, chrome, chromium, firefox, webkit)
-  value: chromium
+  value: edge
 - name: IMAGE_TAG
   value: latest
 - name: REPLICAS

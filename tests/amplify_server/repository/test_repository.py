@@ -7,6 +7,7 @@ remote URL; they are migrated (token moved into the saved settings, URL cleaned)
 import importlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -18,6 +19,14 @@ from amplify_server import repo_store as rs
 
 TOKEN = "ghp_secretTOKEN1234567890"
 URL = "https://github.com/acme/qe-tests.git"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_active_repository_loads_on_the_landing_page_without_refresh():
+    root = Path(__file__).resolve().parents[3]
+    script = root / "tests" / "amplify_server" / "js" / "repository_startup_check.js"
+    result = subprocess.run(["node", str(script), str(root)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def git(*args, cwd):

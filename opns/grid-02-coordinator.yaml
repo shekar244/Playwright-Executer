@@ -83,6 +83,9 @@ spec:
               name: playwright-db-credentials
               key: pod-api-token
               optional: true
+        # Grid's initially selected browser; other supported browsers remain available.
+        - name: DEFAULT_BROWSER
+          value: "edge"
         # Code/test-data snapshots, raw Allure results, generated reports and history (all on the /data volume).
         # Values shown are the defaults; every one is optional.
         - name: CODE_DIR

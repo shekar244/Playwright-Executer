@@ -13,7 +13,11 @@ NAMESPACE="${DEPLOY_NAMESPACE:?DEPLOY_NAMESPACE is required}"
 REGISTRY="${JFROG_REGISTRY:?JFROG_REGISTRY is required}"
 REPOSITORY="${JFROG_REPO:?JFROG_REPO is required}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
-RUNNER_BROWSERS="${RUNNER_BROWSERS:-chromium,firefox,webkit}"
+if [ "$TARGET" = "openshift" ]; then
+  RUNNER_BROWSERS="${RUNNER_BROWSERS:-edge,chromium,firefox,webkit}"
+else
+  RUNNER_BROWSERS="${RUNNER_BROWSERS:-chromium,firefox,webkit}"
+fi
 RUNNER_REPLICAS="${RUNNER_REPLICAS:-1}"
 REGISTRY_ROOT="${REGISTRY}/${REPOSITORY}"
 

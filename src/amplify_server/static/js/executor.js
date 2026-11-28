@@ -56,11 +56,10 @@ async function scanRepos(preferredPath) {
   const sel = document.getElementById('repoSelect');
   if (sel) sel.innerHTML = repos.map(r => `<option value="${r.path}">${r.name}</option>`).join('');
   if (preferredPath) {
-    applyRepo(preferredPath, false);
-    discoverTests();
+    if (await applyRepo(preferredPath, false)) discoverTests();
     return;
   }
-  if (repos.length === 1) { applyRepo(repos[0].path, false); discoverTests(); }
+  if (repos.length === 1 && await applyRepo(repos[0].path, false)) discoverTests();
   await loadPinnedRepos();
 }
 
@@ -90,13 +89,21 @@ function applyRepo(path, andDiscover = true) {
   });
 
   // Persist repo_root
-  fetch('/api/config/repo-root', {
+  const saved = fetch('/api/config/repo-root', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ repo_root: path }),
-  }).catch(() => {});
+  }).then(r => {
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return true;
+  }).catch(e => {
+    console.error('Could not save the active repository:', e);
+    appendLine('✗ Could not save the active repository: ' + e.message, 'failed');
+    return false;
+  });
 
   if (andDiscover) discoverTests();
+  return saved;
 }
 
 // ── Pinned repos ───────────────────────────────────────────────────────────────

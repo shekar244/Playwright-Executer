@@ -24,9 +24,9 @@ parameters:
     type: boolean
     default: true
   - name: runnerBrowsers
-    displayName: 'Runner browsers to build/deploy (comma-separated)'
+    displayName: 'Runner browsers to build/deploy (auto or comma-separated)'
     type: string
-    default: 'chromium,firefox,webkit'
+    default: 'auto'
   - name: openshiftNamespace
     displayName: 'OpenShift project'
     type: string
@@ -62,7 +62,12 @@ variables:
   JFROG_APT_PROXY: 'https://yourcompany.jfrog.io/artifactory/debian-remote'
   KUBECONFIG_SECURE_FILE: 'kubeconfig'
   OC_INSECURE_SKIP_TLS_VERIFY: 'true'
-  RUNNER_BROWSERS: '${{ parameters.runnerBrowsers }}'
+  ${{ if and(eq(parameters.runnerBrowsers, 'auto'), eq(parameters.deploymentTarget, 'openshift')) }}:
+    RUNNER_BROWSERS: 'edge,chromium,firefox,webkit'
+  ${{ elseif eq(parameters.runnerBrowsers, 'auto') }}:
+    RUNNER_BROWSERS: 'chromium,firefox,webkit'
+  ${{ else }}:
+    RUNNER_BROWSERS: '${{ parameters.runnerBrowsers }}'
   IMAGE_TAG: '$(Build.BuildId)'
 
 stages:
@@ -241,7 +246,10 @@ stages:
                   *) echo "Unsupported runner browser: $browser" >&2; exit 1 ;;
                 esac
                 image="$(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-runner-${browser}"
+                platform=()
+                case "$browser" in edge|chrome) platform=(--platform linux/amd64) ;; esac
                 docker build \
+                  "${platform[@]}" \
                   -f Dockerfile.grid-runner \
                   --build-arg BROWSER="$browser" \
                   -t "${image}:$(IMAGE_TAG)" \

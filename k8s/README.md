@@ -208,6 +208,7 @@ Files are named `<system>-<resource>`, as in `opns/`: `amplify-*` for Amplify QE
 | External access | `Ingress` (nginx), TLS secret / cert-manager | `Route` (edge TLS) |
 | Image source | registry via `kustomization.yaml` (+ optional pull secret) | OpenShift internal registry or JFrog |
 | Parameters | Kustomize (`images`, `namespace`) | `sed` on `${NAMESPACE}` |
+| Runner defaults | Pipeline `runnerBrowsers=auto` uses Chromium, Firefox and WebKit | `auto` also builds and deploys Edge; the coordinator defaults Grid runs to Edge |
 | User IDs | image default user (root) | random non-root UID, group 0 (the image is group-writable for this) |
 | Rollout / volume | `Recreate` + pod affinity | default rolling update |
 | CLI | `kubectl` | `oc` |

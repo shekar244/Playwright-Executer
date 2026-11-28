@@ -5,6 +5,7 @@
 // calls only, never innerHTML. Access tokens go to the server and never come back (has_token only).
 
 let _repoWs = null;
+let _repoLoadRequest = 0;
 
 async function _repoFetch(url, opts) {
   const resp = await fetch(url, opts);
@@ -131,12 +132,16 @@ function _repoRenderList(ws) {
 }
 
 async function loadRepository() {
+  const request = ++_repoLoadRequest;
+  let workspace;
   try {
-    _repoWs = await _repoFetch('/api/repo/workspace');
+    workspace = await _repoFetch('/api/repo/workspace');
   } catch (e) {
-    _repoMsg('repoListMsg', e.message, 'err');
+    if (request === _repoLoadRequest) _repoMsg('repoListMsg', e.message, 'err');
     return;
   }
+  if (request !== _repoLoadRequest) return;
+  _repoWs = workspace;
   _repoMsg('repoListMsg', '');
   _repoRenderActive(_repoWs);
   _repoRenderList(_repoWs);

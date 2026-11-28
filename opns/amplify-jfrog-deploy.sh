@@ -18,6 +18,7 @@
 #   JFROG_PASSWORD    — your JFrog password or API key
 #   OC_PROJECT        — OpenShift project name (default: amplify-qea-grid)
 #   IMAGE_TAG         — image tag (default: latest)
+#   RUNNER_BROWSERS   — comma-separated browsers (default: edge,chromium,firefox,webkit)
 # ═══════════════════════════════════════════════════════════════════════
 
 set -e
@@ -29,7 +30,7 @@ JFROG_USERNAME="${JFROG_USERNAME:-}"
 JFROG_PASSWORD="${JFROG_PASSWORD:-}"
 OC_PROJECT="${OC_PROJECT:-amplify-qea-grid}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
-RUNNER_BROWSERS="${RUNNER_BROWSERS:-chromium,firefox,webkit}"
+RUNNER_BROWSERS="${RUNNER_BROWSERS:-edge,chromium,firefox,webkit}"
 RUNNER_REPLICAS="${RUNNER_REPLICAS:-1}"
 DEPLOY_POSTGRES="${DEPLOY_POSTGRES:-1}"
 
@@ -71,7 +72,9 @@ docker tag playwright-coordinator:${IMAGE_TAG} ${COORDINATOR_IMAGE}
 
 for browser in $(echo "${RUNNER_BROWSERS}" | tr ',' ' '); do
   runner_image="${JFROG_REGISTRY}/${JFROG_REPO}/playwright-runner-${browser}:${IMAGE_TAG}"
-  docker build -f Dockerfile.grid-runner --build-arg BROWSER="${browser}" -t "playwright-runner-${browser}:${IMAGE_TAG}" .
+  platform=()
+  case "$browser" in edge|chrome) platform=(--platform linux/amd64) ;; esac
+  docker build "${platform[@]}" -f Dockerfile.grid-runner --build-arg BROWSER="${browser}" -t "playwright-runner-${browser}:${IMAGE_TAG}" .
   docker tag "playwright-runner-${browser}:${IMAGE_TAG}" "${runner_image}"
 done
 echo "✓ Amplify, Insights, Coordinator and runner images built"
