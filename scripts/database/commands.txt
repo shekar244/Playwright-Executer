@@ -1,0 +1,25 @@
+commands
+python -c 'import os,sqlite3; from pathlib import Path; p=Path("/app/data/amplify_server.db") if os.getenv("CONTAINER") == "1" else Path.home()/".amplify-qea/amplify_server.db"; c=sqlite3.connect(p.as_uri()+"?mode=ro",uri=True); print("Database:",p); print("\n".join(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type=? ORDER BY name",("table",))))'
+
+
+python -c 'import sqlite3; c=sqlite3.connect("file:/app/data/amplify_server.db?mode=ro",uri=True); cols={r[1] for r in c.execute("PRAGMA table_info(scheduler_executions)")}; required={"run_status","outcome","notification_status","notification_error","notified_at"}; print("Missing scheduler columns:", sorted(required-cols)); print("Recent index exists:", bool(c.execute("SELECT 1 FROM sqlite_master WHERE type=? AND name=?",("index","idx_scheduler_executions_recent")).fetchone()))'
+```Waiting for the scheduler check output.The next step depends on the read-only check result.Waiting for the Amplify schema-check result.Please run the read-only scheduler check above before continuing.Waiting for the check output.
+
+
+
+python -c 'from coordinator.db import engine; from sqlalchemy import inspect; print("\n".join(inspect(engine).get_table_names()))'
+
+python - <<'PY'
+from coordinator.db import engine
+from sqlalchemy import inspect
+
+expected = {
+    'runners': 'runner_id browser status current_chunk run_id environment started_at last_seen view_host view_secret',
+    'test_runs': 'run_id environment browsers tests chunk_size requested_by repo sha test_data_ref pytest_args created_at',
+    'test_queue': 'chunk_id run_id status browser environment tests assigned_runner results tests_passed tests_failed tests_skipped repo sha test_data_ref lease_token pytest_args created_at updated_at',
+}
+inspector = inspect(engine)
+for table, names in expected.items():
+    actual = {column['name'] for column in inspector.get_columns(table)}
+    print(table, 'missing:', sorted(set(names.split()) - actual))
+PY
