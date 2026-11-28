@@ -108,6 +108,8 @@ kubectl delete -k k8s/                                 # remove Amplify (the gri
 
 Both apps mount the same volume. `ReadWriteOnce` (the default here) allows pods on **one node**, so `amplify-deployment-insights.yaml` carries a `podAffinity` that keeps Insights next to the QEA pod. With a `ReadWriteMany` class (NFS, CephFS, EFS, Azure Files) set `accessModes: [ReadWriteMany]` in `amplify-pvc.yaml` and delete the `podAffinity` block.
 
+The shared volume also preserves the server-wide project name in `server_config.json` and any logo uploaded from Admin → Server Config under `branding/`. QEA, Jira Hub, and Scheduler emails read that same branding after a redeploy; back up and restore the whole `/app/data` volume rather than only the SQLite file.
+
 Both deployments use `strategy: Recreate` and `replicas: 1` on purpose: the users database is SQLite, so two QEA pods must never run at once — not even briefly during a rollout.
 
 ## Distributed Grid
@@ -139,6 +141,11 @@ The Coordinator supports `dev, qa, perf, prod, qa3, qa4, int`. KEDA must be inst
 REGISTRY=registry.example.com REPOSITORY=docker-local NAMESPACE=amplify \
   k8s/deploy-grid.sh
 ```
+
+For CI, queue the root [azure-pipelines.yml](../azure-pipelines.yml) with `deploymentTarget=kubernetes` and provide
+the `kubeconfig` secure file. It builds only changed images, retags rendered manifests with the exact Azure Build ID,
+and deploys QEA, Jira Hub, coordinator and runners as independent jobs. Use `forceDeployAll=true` for a first deployment
+or complete redeploy; path-only changes do not rebuild images that did not change.
 
 ### Recover from an incompatible database
 

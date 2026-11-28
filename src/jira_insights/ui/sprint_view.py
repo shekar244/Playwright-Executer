@@ -210,14 +210,14 @@ def _burndown_chart(filtered, sprint_meta) -> go.Figure | None:
 def _project_boards(project: str) -> list[dict]:
     """The project's boards, fetched once per project per session."""
     from ..jira_client import JiraClient, JiraError
-    from ..settings import SETUP_BY_ADMIN, load_jira_settings
+    from ..settings import load_jira_settings, setup_by_admin_message
     from ..sprint_client import SprintClient
 
     cache = st.session_state.setdefault("vel_boards_cache", {})
     if project not in cache:
         settings = load_jira_settings()
         if not settings.configured:
-            st.error("Jira isn't configured yet. " + SETUP_BY_ADMIN)
+            st.error("Jira isn't configured yet. " + setup_by_admin_message())
             return []
         try:
             with st.spinner(f"Loading boards for {project}…"):

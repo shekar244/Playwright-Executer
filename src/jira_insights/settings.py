@@ -18,7 +18,13 @@ from pathlib import Path
 TOOL_ROOT = Path(__file__).resolve().parent
 
 # Shown wherever Jira is missing, so users are pointed at the right person, not at a screen they cannot use.
-SETUP_BY_ADMIN = "Ask an admin to set up Jira in Amplify QEA Grid (Admin Panel → Server Secrets)."
+def setup_by_admin_message() -> str:
+    from amplify_server.branding import load_branding
+    return (
+        f"Ask an admin to set up Jira in {load_branding()['project_name']} "
+        "(Admin Panel → Server Secrets)."
+    )
+
 
 _IN_CONTAINER = os.environ.get("CONTAINER", "0") == "1"
 

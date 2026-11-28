@@ -11,6 +11,9 @@ def message_config(monkeypatch):
         "timeout": 20, "public_url": "https://amplify.example.com",
     }
     monkeypatch.setattr(email, "load_smtp_config", lambda: dict(config))
+    monkeypatch.setattr(email, "load_branding",
+                        lambda: {"project_name": "Amplify QEA Grid", "has_logo": False})
+    monkeypatch.setattr(email, "logo_details", lambda: (None, None))
     return config
 
 
@@ -39,7 +42,7 @@ def test_the_completion_message_contains_run_status_totals_and_public_link(monke
     message = email.completion_message(job, execution, run, ["one@example.com", "two@example.com"])
 
     body = message.get_body(preferencelist=("plain",)).get_content()
-    assert message["Subject"] == "[Amplify Scheduler] Weekday smoke: FAILED"
+    assert message["Subject"] == "[Amplify QEA Grid Scheduler] Weekday smoke: FAILED"
     assert "run-123" in body and "Passed: 8" in body and "Failed: 2" in body
     assert "Environment: qa3" in body and "Browser(s): chromium, firefox" in body
     assert "Test cases (2):" in body and "- tests/test_checkout.py::test_checkout" in body
@@ -74,7 +77,7 @@ def test_email_report_title_is_configurable_per_schedule(monkeypatch):
          "chunks": {}}, ["one@example.com"],
     )
 
-    assert message["Subject"] == "[Amplify Scheduler] Retail regression report: PASSED"
+    assert message["Subject"] == "[Amplify QEA Grid Scheduler] Retail regression report: PASSED"
     plain = message.get_body(preferencelist=("plain",)).get_content()
     html = message.get_body(preferencelist=("html",)).get_content()
     assert "Report: Retail regression report" in plain and "Schedule: Nightly smoke" in plain
@@ -130,6 +133,34 @@ def test_html_completion_message_bounds_large_test_lists(monkeypatch):
     assert tests[email.MAX_EMAIL_TEST_CASES - 1] in html
     assert tests[email.MAX_EMAIL_TEST_CASES] not in html
     assert "open the report for the complete list." in plain.lower()
+
+
+def test_completion_email_embeds_the_configured_logo_and_brand_name(monkeypatch, tmp_path):
+    message_config(monkeypatch)
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"\x89PNG\r\n\x1a\nlogo")
+    monkeypatch.setattr(email, "load_branding",
+                        lambda: {"project_name": "Retail QA", "has_logo": True})
+    monkeypatch.setattr(email, "logo_details", lambda: (logo, "image/png"))
+
+    message = email.completion_message(
+        {"name": "Nightly"}, {"outcome": "passed", "run_id": "r3"},
+        {"status": "completed", "chunks": {}}, ["one@example.com"],
+    )
+
+    assert message["Subject"] == "[Retail QA Scheduler] Nightly: PASSED"
+    assert "Open Retail QA: https://amplify.example.com/" in (
+        message.get_body(preferencelist=("plain",)).get_content()
+    )
+    html = message.get_body(preferencelist=("html",)).get_content()
+    assert "Retail QA Scheduler" in html
+    assert 'src="cid:amplify-brand-logo"' in html
+    assert "This is an automated message from Retail QA." in html
+    assert any(
+        part.get_content_type() == "image/png"
+        and part.get_content_disposition() == "inline"
+        for part in message.walk()
+    )
 
 
 @pytest.mark.parametrize("values, why", [

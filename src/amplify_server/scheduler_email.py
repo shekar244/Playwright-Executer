@@ -11,6 +11,7 @@ from email.utils import parseaddr
 from urllib.parse import urlsplit
 
 from amplify_server import payload_coerce as pc
+from amplify_server.branding import load_branding, logo_details
 from amplify_server.server_secrets import load_smtp_config
 
 EMAIL = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
@@ -85,7 +86,7 @@ def _completion_html(job: dict, execution: dict, run: dict, report_name: str, ou
                      environment: str, browsers: list[str], test_cases: list[str], test_case_total: int,
                      passed: int, failed: int, skipped: int, chunks_done: int,
                      chunks_total: int, report_url: str, download_url: str,
-                     public_url: str) -> str:
+                     public_url: str, brand_name: str, logo_cid: str) -> str:
     name = _display_text(job.get("name") or "Scheduled Grid run", 100)
     report_name = _display_text(report_name, 100) or name
     run_id = _display_text(execution.get("run_id") or "not started", 100)
@@ -225,9 +226,14 @@ def _completion_html(job: dict, execution: dict, run: dict, report_name: str, ou
     """ if error else ""
 
     public_link = f"""
-      <a href="{e(public_url)}" style="color:#64748b; text-decoration:underline;">Open Amplify</a>
+      <a href="{e(public_url)}" style="color:#64748b; text-decoration:underline;">Open {e(brand_name)}</a>
       <span style="color:#cbd5e1;">&nbsp;·&nbsp;</span>
     """ if public_url else ""
+    email_logo = (
+        f'<img src="cid:{e(logo_cid)}" alt="" '
+        'style="display:block;width:100%;height:100%;object-fit:contain;">'
+        if logo_cid else '<span aria-hidden="true">⚡</span>'
+    )
     report_note = (
         '<p style="margin:10px 0 0; color:#94a3b8; font:11px Arial, sans-serif;">'
         'Report links are read-only and expire after seven days.</p>'
@@ -240,7 +246,7 @@ def _completion_html(job: dict, execution: dict, run: dict, report_name: str, ou
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>Amplify Scheduler result</title>
+  <title>{e(brand_name)} Scheduler result</title>
   <style>
     @media only screen and (max-width: 600px) {{
       .email-shell {{ width:100% !important; }}
@@ -263,8 +269,10 @@ def _completion_html(job: dict, execution: dict, run: dict, report_name: str, ou
               <table role="presentation" cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="width:34px; height:34px; border-radius:9px; background:#2563eb; color:#ffffff;
-                             text-align:center; font:700 16px Arial, sans-serif;">A</td>
-                  <td style="padding-left:11px; color:#ffffff; font:700 16px Arial, sans-serif;">Amplify Scheduler</td>
+                             text-align:center; font:700 16px Arial, sans-serif;">{email_logo}</td>
+                  <td style="padding-left:11px; color:#ffffff; font:700 16px Arial, sans-serif;">
+                    {e(brand_name)} Scheduler
+                  </td>
                 </tr>
               </table>
             </td>
@@ -306,7 +314,7 @@ def _completion_html(job: dict, execution: dict, run: dict, report_name: str, ou
             <td class="email-pad" align="center" style="padding:16px 28px 20px; background:#f8fafc;
                                                         border-top:1px solid #e5e7eb;">
               <p style="margin:0; color:#94a3b8; font:11px Arial, sans-serif; line-height:1.5;">
-                {public_link}This is an automated message from Amplify.
+                {public_link}This is an automated message from {e(brand_name)}.
               </p>
             </td>
           </tr>
@@ -338,6 +346,8 @@ def normalize_recipients(values) -> list[str]:
 
 def completion_message(job: dict, execution: dict, run: dict, recipients: list[str]) -> EmailMessage:
     config = load_smtp_config()
+    brand = load_branding()
+    brand_name = _display_text(brand.get("project_name"), 80) or "Amplify QEA Grid"
     sender = str(config.get("from_email") or "").strip()
     if not config.get("host") or not sender:
         raise SchedulerEmailError("Scheduler SMTP is not configured; ask an admin to set the SMTP host and From email")
@@ -356,7 +366,7 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
     outcome = raw_outcome.upper() if raw_outcome in (
         "passed", "failed", "broken", "cancelled", "completed",
     ) else "UNKNOWN"
-    subject = f"[Amplify Scheduler] {report_name}: {outcome}"
+    subject = f"[{brand_name} Scheduler] {report_name}: {outcome}"
     passed = pc.count(run.get("passed"))
     failed = pc.count(run.get("failed"))
     skipped = pc.count(run.get("skipped"))
@@ -400,9 +410,9 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
         lines.append("Report links are read-only capabilities and expire after seven days.")
     public_url = str(config.get("public_url") or "").strip().rstrip("/")
     if public_url:
-        lines.extend(["", f"Open Amplify: {public_url}/"])
+        lines.extend(["", f"Open {brand_name}: {public_url}/"])
     message = EmailMessage()
-    display = str(config.get("from_name") or "Amplify Scheduler").strip()
+    display = str(config.get("from_name") or f"{brand_name} Scheduler").strip()
     if len(display) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in display):
         raise SchedulerEmailError("SMTP From name contains invalid characters")
     message["From"] = f"{display} <{sender}>"
@@ -410,15 +420,31 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
     message["Subject"] = subject
     message["Auto-Submitted"] = "auto-generated"
     message.set_content("\n".join(lines))
+    logo_cid = ""
+    logo_path, logo_mime = logo_details()
+    if logo_path and logo_mime:
+        logo_cid = "amplify-brand-logo"
     message.add_alternative(
         _completion_html(
             job, execution, run, report_name, outcome.lower(), environment, browsers,
             test_cases, test_case_total, passed, failed, skipped, chunks_done, chunks_total,
             _safe_url(execution.get("report_url")), _safe_url(execution.get("download_url")),
-            _safe_url(config.get("public_url")),
+            _safe_url(config.get("public_url")), brand_name, logo_cid,
         ),
         subtype="html",
     )
+    if logo_path and logo_mime:
+        try:
+            maintype, subtype = logo_mime.split("/", 1)
+            html_part = message.get_body(preferencelist=("html",))
+            html_part.add_related(
+                logo_path.read_bytes(),
+                maintype=maintype,
+                subtype=subtype,
+                cid=f"<{logo_cid}>",
+            )
+        except OSError as exc:
+            raise SchedulerEmailError("The configured project logo could not be read") from exc
     return message
 
 

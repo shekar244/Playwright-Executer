@@ -21,7 +21,7 @@ from typing import Callable, Optional
 
 from amplify_server.routes.zephyr import _ssl_ctx   # same TLS handling as Test Management (certifi, legacy proxies)
 
-from .settings import SETUP_BY_ADMIN, JiraSettings
+from .settings import JiraSettings, setup_by_admin_message
 
 ProgressFn = Callable[[int, Optional[int]], None]   # (fetched, total-or-None)
 
@@ -57,7 +57,7 @@ class JiraClient:
 
     def __init__(self, settings: JiraSettings, opener=None, sleep=time.sleep):
         if not settings.configured:
-            raise JiraError(0, "Jira is not configured. " + SETUP_BY_ADMIN)
+            raise JiraError(0, "Jira is not configured. " + setup_by_admin_message())
         self._settings = settings
         self._open     = opener or urllib.request.urlopen
         self._sleep    = sleep

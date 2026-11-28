@@ -1,3 +1,49 @@
+parameters:
+  - name: deploymentTarget
+    displayName: 'Deployment target (none only validates and builds changed images)'
+    type: string
+    default: none
+    values:
+      - none
+      - openshift
+      - kubernetes
+  - name: forceBuildAll
+    displayName: 'Force-build and push every component'
+    type: boolean
+    default: false
+  - name: forceDeployAll
+    displayName: 'Force-deploy every component without forcing an image rebuild'
+    type: boolean
+    default: false
+  - name: fallbackImageTag
+    displayName: 'Existing tag for manifest-only or force-deploy runs'
+    type: string
+    default: latest
+  - name: publishLatest
+    displayName: 'Also tag and push latest'
+    type: boolean
+    default: true
+  - name: runnerBrowsers
+    displayName: 'Runner browsers to build/deploy (comma-separated)'
+    type: string
+    default: 'chromium,firefox,webkit'
+  - name: openshiftNamespace
+    displayName: 'OpenShift project'
+    type: string
+    default: 'amplify-qea-grid'
+  - name: kubernetesNamespace
+    displayName: 'Kubernetes namespace'
+    type: string
+    default: 'amplify'
+  - name: jfrogDockerServiceConnection
+    displayName: 'JFrog Docker service connection'
+    type: string
+    default: 'jfrog-docker-connection'
+
+# Set JFROG_REGISTRY/JFROG_REPO/JFROG_REMOTE_REPO for your organization.
+# OpenShift deployments additionally require OC_SERVER and a secret OC_TOKEN variable.
+# Kubernetes deployments require a secure file named KUBECONFIG_SECURE_FILE (or override that variable name).
+# PRs build changed images locally but intentionally do not push or deploy.
 trigger:
   branches:
     include:
@@ -13,91 +59,137 @@ variables:
   JFROG_REGISTRY: 'yourcompany.jfrog.io'
   JFROG_REPO: 'docker-local'
   JFROG_REMOTE_REPO: 'docker-remote'
+  JFROG_APT_PROXY: 'https://yourcompany.jfrog.io/artifactory/debian-remote'
+  KUBECONFIG_SECURE_FILE: 'kubeconfig'
+  OC_INSECURE_SKIP_TLS_VERIFY: 'true'
+  RUNNER_BROWSERS: '${{ parameters.runnerBrowsers }}'
   IMAGE_TAG: '$(Build.BuildId)'
 
 stages:
-
-  - stage: Build
-    displayName: 'Build & Push Docker Images'
+  - stage: Changes
+    displayName: 'Detect component changes'
     jobs:
+      - job: Detect
+        displayName: 'Classify source and deployment paths'
+        pool:
+          name: Default
+        steps:
+          - checkout: self
+            fetchDepth: 0
+          - bash: |
+              set -euo pipefail
+              base=""
+              if [ "$(Build.Reason)" = "PullRequest" ]; then
+                target="$(System.PullRequest.TargetBranch)"
+                target="${target#refs/heads/}"
+                git fetch --no-tags origin "+refs/heads/${target}:refs/remotes/origin/${target}"
+                base="$(git merge-base HEAD "origin/${target}")"
+              elif git rev-parse HEAD^ >/dev/null 2>&1; then
+                base="$(git rev-parse HEAD^)"
+              fi
+
+              args=(
+                --head HEAD
+                --build-tag "$(Build.BuildId)"
+                --fallback-tag "${{ parameters.fallbackImageTag }}"
+              )
+              if [ -n "$base" ]; then
+                args+=(--base "$base")
+              fi
+              if [ "${{ parameters.forceBuildAll }}" = "True" ] || [ "${{ parameters.forceBuildAll }}" = "true" ]; then
+                args+=(--force-build)
+              fi
+              if [ "${{ parameters.forceDeployAll }}" = "True" ] || [ "${{ parameters.forceDeployAll }}" = "true" ]; then
+                args+=(--force-deploy)
+              fi
+              python3 scripts/ci/detect_changed_components.py "${args[@]}"
+            name: detect
+            displayName: 'Detect changed components'
+
+  - stage: BuildAndPush
+    displayName: 'Build and push changed components'
+    dependsOn: Changes
+    jobs:
+      - job: Gate
+        displayName: 'Build stage gate'
+        pool:
+          name: Default
+        steps:
+          - script: echo "Component builds are selected by the Changes stage."
+
       - job: BuildQEA
         displayName: 'Amplify QEA (Flask)'
+        condition: and(succeeded(), eq(stageDependencies.Changes.Detect.outputs['detect.buildQea'], 'true'))
         pool:
-          name: 'Default'
+          name: Default
           demands:
             - docker
         steps:
           - checkout: self
             fetchDepth: 1
-
           - task: Docker@2
             displayName: 'Login to JFrog'
             inputs:
               command: login
-              containerRegistry: 'jfrog-docker-connection'
-
-          - script: |
+              containerRegistry: '${{ parameters.jfrogDockerServiceConnection }}'
+          - bash: |
+              set -euo pipefail
+              image="$(JFROG_REGISTRY)/$(JFROG_REPO)/amplify-qea-grid"
               docker build \
-                --build-arg BASE_REGISTRY=$(JFROG_REGISTRY)/$(JFROG_REMOTE_REPO)/ \
-                --build-arg APT_PROXY=https://$(JFROG_REGISTRY)/artifactory/debian-remote \
-                -t $(JFROG_REGISTRY)/$(JFROG_REPO)/amplify-qea-grid:$(IMAGE_TAG) \
-                -t $(JFROG_REGISTRY)/$(JFROG_REPO)/amplify-qea-grid:latest \
+                --build-arg BASE_REGISTRY="$(JFROG_REGISTRY)/$(JFROG_REMOTE_REPO)/" \
+                --build-arg APT_PROXY="$(JFROG_APT_PROXY)" \
+                -t "${image}:$(IMAGE_TAG)" \
+                -t "${image}:latest" \
                 .
-            displayName: 'Build amplify-qea-grid'
+              if [ "$(Build.Reason)" != "PullRequest" ]; then
+                docker push "${image}:$(IMAGE_TAG)"
+                if [ "${PUBLISH_LATEST,,}" = "true" ]; then
+                  docker push "${image}:latest"
+                fi
+              fi
+            displayName: 'Build and conditionally push QEA'
+            env:
+              PUBLISH_LATEST: '${{ parameters.publishLatest }}'
 
-          - script: |
-              docker push $(JFROG_REGISTRY)/$(JFROG_REPO)/amplify-qea-grid:$(IMAGE_TAG)
-              docker push $(JFROG_REGISTRY)/$(JFROG_REPO)/amplify-qea-grid:latest
-            displayName: 'Push amplify-qea-grid'
-
-          - script: |
-              echo "=========================================="
-              echo "  amplify-qea-grid pushed"
-              echo "  $(JFROG_REGISTRY)/$(JFROG_REPO)/amplify-qea-grid:$(IMAGE_TAG)"
-              echo "=========================================="
-            displayName: 'Print QEA Info'
-
-      - job: BuildJiraHub
+      - job: BuildInsights
         displayName: 'Jira Hub (Streamlit)'
+        condition: and(succeeded(), eq(stageDependencies.Changes.Detect.outputs['detect.buildInsights'], 'true'))
         pool:
-          name: 'Default'
+          name: Default
           demands:
             - docker
         steps:
           - checkout: self
             fetchDepth: 1
-
           - task: Docker@2
             displayName: 'Login to JFrog'
             inputs:
               command: login
-              containerRegistry: 'jfrog-docker-connection'
-
-          - script: |
+              containerRegistry: '${{ parameters.jfrogDockerServiceConnection }}'
+          - bash: |
+              set -euo pipefail
+              image="$(JFROG_REGISTRY)/$(JFROG_REPO)/jira-hub"
               docker build \
                 -f Dockerfile.insights \
-                --build-arg BASE_REGISTRY=$(JFROG_REGISTRY)/$(JFROG_REMOTE_REPO)/ \
-                -t $(JFROG_REGISTRY)/$(JFROG_REPO)/jira-hub:$(IMAGE_TAG) \
-                -t $(JFROG_REGISTRY)/$(JFROG_REPO)/jira-hub:latest \
+                --build-arg BASE_REGISTRY="$(JFROG_REGISTRY)/$(JFROG_REMOTE_REPO)/" \
+                -t "${image}:$(IMAGE_TAG)" \
+                -t "${image}:latest" \
                 .
-            displayName: 'Build jira-hub'
-
-          - script: |
-              docker push $(JFROG_REGISTRY)/$(JFROG_REPO)/jira-hub:$(IMAGE_TAG)
-              docker push $(JFROG_REGISTRY)/$(JFROG_REPO)/jira-hub:latest
-            displayName: 'Push jira-hub'
-
-          - script: |
-              echo "=========================================="
-              echo "  jira-hub pushed"
-              echo "  $(JFROG_REGISTRY)/$(JFROG_REPO)/jira-hub:$(IMAGE_TAG)"
-              echo "=========================================="
-            displayName: 'Print Jira Hub Info'
+              if [ "$(Build.Reason)" != "PullRequest" ]; then
+                docker push "${image}:$(IMAGE_TAG)"
+                if [ "${PUBLISH_LATEST,,}" = "true" ]; then
+                  docker push "${image}:latest"
+                fi
+              fi
+            displayName: 'Build and conditionally push Jira Hub'
+            env:
+              PUBLISH_LATEST: '${{ parameters.publishLatest }}'
 
       - job: BuildCoordinator
-        displayName: 'Amplify Grid Coordinator'
+        displayName: 'Grid Coordinator (FastAPI)'
+        condition: and(succeeded(), eq(stageDependencies.Changes.Detect.outputs['detect.buildCoordinator'], 'true'))
         pool:
-          name: 'Default'
+          name: Default
           demands:
             - docker
         steps:
@@ -107,22 +199,30 @@ stages:
             displayName: 'Login to JFrog'
             inputs:
               command: login
-              containerRegistry: 'jfrog-docker-connection'
-          - script: |
+              containerRegistry: '${{ parameters.jfrogDockerServiceConnection }}'
+          - bash: |
+              set -euo pipefail
+              image="$(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-coordinator"
               docker build \
                 -f Dockerfile.coordinator \
-                --build-arg BASE_REGISTRY=$(JFROG_REGISTRY)/$(JFROG_REMOTE_REPO)/ \
-                -t $(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-coordinator:$(IMAGE_TAG) \
-                -t $(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-coordinator:latest \
+                -t "${image}:$(IMAGE_TAG)" \
+                -t "${image}:latest" \
                 .
-              docker push $(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-coordinator:$(IMAGE_TAG)
-              docker push $(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-coordinator:latest
-            displayName: 'Build and push Grid coordinator'
+              if [ "$(Build.Reason)" != "PullRequest" ]; then
+                docker push "${image}:$(IMAGE_TAG)"
+                if [ "${PUBLISH_LATEST,,}" = "true" ]; then
+                  docker push "${image}:latest"
+                fi
+              fi
+            displayName: 'Build and conditionally push Coordinator'
+            env:
+              PUBLISH_LATEST: '${{ parameters.publishLatest }}'
 
-      - job: BuildRunner
-        displayName: 'Amplify Grid Runner Images'
+      - job: BuildRunners
+        displayName: 'Grid Runner images'
+        condition: and(succeeded(), eq(stageDependencies.Changes.Detect.outputs['detect.buildRunners'], 'true'))
         pool:
-          name: 'Default'
+          name: Default
           demands:
             - docker
         steps:
@@ -132,17 +232,174 @@ stages:
             displayName: 'Login to JFrog'
             inputs:
               command: login
-              containerRegistry: 'jfrog-docker-connection'
-          - script: |
-              for browser in chromium firefox webkit; do
+              containerRegistry: '${{ parameters.jfrogDockerServiceConnection }}'
+          - bash: |
+              set -euo pipefail
+              for browser in $(printf '%s' "$(RUNNER_BROWSERS)" | tr ',' ' '); do
+                case "$browser" in
+                  edge|chrome|chromium|firefox|webkit) ;;
+                  *) echo "Unsupported runner browser: $browser" >&2; exit 1 ;;
+                esac
+                image="$(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-runner-${browser}"
                 docker build \
                   -f Dockerfile.grid-runner \
                   --build-arg BROWSER="$browser" \
-                  --build-arg BASE_REGISTRY=$(JFROG_REGISTRY)/$(JFROG_REMOTE_REPO)/ \
-                  -t $(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-runner-"$browser":$(IMAGE_TAG) \
-                  -t $(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-runner-"$browser":latest \
+                  -t "${image}:$(IMAGE_TAG)" \
+                  -t "${image}:latest" \
                   .
-                docker push $(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-runner-"$browser":$(IMAGE_TAG)
-                docker push $(JFROG_REGISTRY)/$(JFROG_REPO)/playwright-runner-"$browser":latest
+                if [ "$(Build.Reason)" != "PullRequest" ]; then
+                  docker push "${image}:$(IMAGE_TAG)"
+                  if [ "${PUBLISH_LATEST,,}" = "true" ]; then
+                    docker push "${image}:latest"
+                  fi
+                fi
               done
-            displayName: 'Build and push Grid runner images'
+            displayName: 'Build and conditionally push selected runners'
+            env:
+              PUBLISH_LATEST: '${{ parameters.publishLatest }}'
+
+  - stage: Infrastructure
+    displayName: 'Deploy changed infrastructure'
+    dependsOn:
+      - Changes
+      - BuildAndPush
+    jobs:
+      - job: Gate
+        displayName: 'Infrastructure deployment gate'
+        pool:
+          name: Default
+        steps:
+          - script: echo "Infrastructure deploy is optional."
+
+      - job: DeployInfrastructure
+        displayName: 'Deploy shared storage and PostgreSQL'
+        condition: and(
+          succeeded(),
+          ne('${{ parameters.deploymentTarget }}', 'none'),
+          ne(variables['Build.Reason'], 'PullRequest'),
+          eq(stageDependencies.Changes.Detect.outputs['detect.deployInfrastructure'], 'true')
+          )
+        variables:
+          ${{ if eq(parameters.deploymentTarget, 'openshift') }}:
+            deploymentNamespace: ${{ parameters.openshiftNamespace }}
+          ${{ else }}:
+            deploymentNamespace: ${{ parameters.kubernetesNamespace }}
+        pool:
+          name: Default
+        steps:
+          - template: azure-pipelines/templates/deploy-component.yml
+            parameters:
+              component: infrastructure
+              target: ${{ parameters.deploymentTarget }}
+              namespace: $(deploymentNamespace)
+              imageTag: latest
+
+  - stage: Deploy
+    displayName: 'Deploy changed application components'
+    dependsOn:
+      - Changes
+      - BuildAndPush
+      - Infrastructure
+    jobs:
+      - job: Gate
+        displayName: 'Application deployment gate'
+        pool:
+          name: Default
+        steps:
+          - script: echo "Application deploys use the selected cluster target."
+
+      - job: DeployQEA
+        displayName: 'Deploy Amplify QEA'
+        condition: and(
+          succeeded(),
+          ne('${{ parameters.deploymentTarget }}', 'none'),
+          ne(variables['Build.Reason'], 'PullRequest'),
+          eq(stageDependencies.Changes.Detect.outputs['detect.deployQea'], 'true')
+          )
+        variables:
+          ${{ if eq(parameters.deploymentTarget, 'openshift') }}:
+            deploymentNamespace: ${{ parameters.openshiftNamespace }}
+          ${{ else }}:
+            deploymentNamespace: ${{ parameters.kubernetesNamespace }}
+          deploymentTag: $[ stageDependencies.Changes.Detect.outputs['detect.tagQea'] ]
+        pool:
+          name: Default
+        steps:
+          - template: azure-pipelines/templates/deploy-component.yml
+            parameters:
+              component: qea
+              target: ${{ parameters.deploymentTarget }}
+              namespace: $(deploymentNamespace)
+              imageTag: $(deploymentTag)
+
+      - job: DeployInsights
+        displayName: 'Deploy Jira Hub'
+        condition: and(
+          succeeded(),
+          ne('${{ parameters.deploymentTarget }}', 'none'),
+          ne(variables['Build.Reason'], 'PullRequest'),
+          eq(stageDependencies.Changes.Detect.outputs['detect.deployInsights'], 'true')
+          )
+        variables:
+          ${{ if eq(parameters.deploymentTarget, 'openshift') }}:
+            deploymentNamespace: ${{ parameters.openshiftNamespace }}
+          ${{ else }}:
+            deploymentNamespace: ${{ parameters.kubernetesNamespace }}
+          deploymentTag: $[ stageDependencies.Changes.Detect.outputs['detect.tagInsights'] ]
+        pool:
+          name: Default
+        steps:
+          - template: azure-pipelines/templates/deploy-component.yml
+            parameters:
+              component: insights
+              target: ${{ parameters.deploymentTarget }}
+              namespace: $(deploymentNamespace)
+              imageTag: $(deploymentTag)
+
+      - job: DeployCoordinator
+        displayName: 'Deploy Grid Coordinator'
+        condition: and(
+          succeeded(),
+          ne('${{ parameters.deploymentTarget }}', 'none'),
+          ne(variables['Build.Reason'], 'PullRequest'),
+          eq(stageDependencies.Changes.Detect.outputs['detect.deployCoordinator'], 'true')
+          )
+        variables:
+          ${{ if eq(parameters.deploymentTarget, 'openshift') }}:
+            deploymentNamespace: ${{ parameters.openshiftNamespace }}
+          ${{ else }}:
+            deploymentNamespace: ${{ parameters.kubernetesNamespace }}
+          deploymentTag: $[ stageDependencies.Changes.Detect.outputs['detect.tagCoordinator'] ]
+        pool:
+          name: Default
+        steps:
+          - template: azure-pipelines/templates/deploy-component.yml
+            parameters:
+              component: coordinator
+              target: ${{ parameters.deploymentTarget }}
+              namespace: $(deploymentNamespace)
+              imageTag: $(deploymentTag)
+
+      - job: DeployRunners
+        displayName: 'Deploy selected Grid Runners'
+        condition: and(
+          succeeded(),
+          ne('${{ parameters.deploymentTarget }}', 'none'),
+          ne(variables['Build.Reason'], 'PullRequest'),
+          eq(stageDependencies.Changes.Detect.outputs['detect.deployRunners'], 'true')
+          )
+        variables:
+          ${{ if eq(parameters.deploymentTarget, 'openshift') }}:
+            deploymentNamespace: ${{ parameters.openshiftNamespace }}
+          ${{ else }}:
+            deploymentNamespace: ${{ parameters.kubernetesNamespace }}
+          deploymentTag: $[ stageDependencies.Changes.Detect.outputs['detect.tagRunners'] ]
+        pool:
+          name: Default
+        steps:
+          - template: azure-pipelines/templates/deploy-component.yml
+            parameters:
+              component: runners
+              target: ${{ parameters.deploymentTarget }}
+              namespace: $(deploymentNamespace)
+              imageTag: $(deploymentTag)

@@ -41,7 +41,9 @@ def default_project_key(settings=None) -> str:
 
 
 def setup_hint() -> str:
-    return ("⚪ Zephyr isn't configured yet. Ask an admin to set it up in Amplify QEA Grid "
+    from amplify_server.branding import load_branding
+    return ("⚪ Zephyr isn't configured yet. Ask an admin to set it up in "
+            f"{load_branding()['project_name']} "
             "(Admin Panel → Server Secrets: Jira URL, access key, secret key, account id).")
 
 

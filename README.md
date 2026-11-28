@@ -20,7 +20,7 @@ Deployable on **Docker**, **OpenShift**, **Render.com**, or any container platfo
 | **AI Studio** | AI-powered test assistance |
 | **Jira Hub** | Streamlit-based reporting — pull Jira issues with JQL, build pivot reports and charts, or a **Table** report of just the columns you pick (downloadable as CSV and Excel; the **Key** column links to the issue in Jira). **Sprint Reports** include stories and defects carried forward out of each sprint, and KPI tiles can be plain, full colour or gradient (runs on port 8501) |
 | **Config** | Repository config, features/scripts, git commands, CLI tools, Allure settings, JFrog Artifactory, field mappings |
-| **Admin Panel** | Tabbed admin portal: Overview, Users, Server Config, Grid, Tab Visibility, Jira Hub and Activity. Includes user management, password resets, server secrets, Grid settings and server-wide UI visibility controls |
+| **Admin Panel** | Tabbed admin portal: Overview, Users, Server Config, Grid, Tab Visibility, Jira Hub and Activity. Includes user management, password resets, shared credentials, product name and logo, Grid settings, and server-wide UI visibility controls |
 
 ---
 
@@ -104,6 +104,31 @@ See [opns/README.md](opns/README.md) for full deployment guide with JFrog Artifa
 ### Kubernetes
 
 See [k8s/README.md](k8s/README.md) — Ingress + Kustomize manifests for any cluster with an NGINX ingress (`kubectl apply -k k8s/`).
+
+### Azure Pipelines
+
+[azure-pipelines.yml](azure-pipelines.yml) builds and pushes only changed components:
+
+- **QEA** — `src/amplify_server/`, shared requirements and `Dockerfile`
+- **Jira Hub** — its package plus the Amplify modules it imports
+- **Coordinator** — `src/coordinator/`, its requirements and Dockerfile
+- **Runners** — `src/runner/`, `src/gridtest/`, sample tests, requirements and Dockerfile
+
+Queue the pipeline with `deploymentTarget` set to `none`, `openshift`, or `kubernetes`.
+`none` builds changed images on PR/push without touching a cluster. PRs build changed images but never push or deploy.
+For a deployment, also select the OpenShift/Kubernetes namespace. `forceBuildAll` rebuilds every image;
+`forceDeployAll` redeploys every component with `fallbackImageTag` (default `latest`).
+
+Required pipeline credentials:
+
+- Docker service connection named by `jfrogDockerServiceConnection` (default `jfrog-docker-connection`).
+- OpenShift: pipeline variables `OC_SERVER` and secret `OC_TOKEN`; the agent needs `oc`.
+- Kubernetes: secure file `kubeconfig` (override `KUBECONFIG_SECURE_FILE`); the agent needs `kubectl`.
+
+Manifest-only changes deploy without rebuilding the unchanged image. Source changes deploy the image tagged with
+the Azure `Build.BuildId`, not `latest`. Path classification is implemented in
+[detect_changed_components.py](scripts/ci/detect_changed_components.py), and component deployment is centralized in
+[deploy_component.sh](scripts/ci/deploy_component.sh).
 
 ---
 
@@ -500,7 +525,8 @@ Scheduler tracks the actual coordinator run after launching. Once it is complete
 | `GRID_CODE_RETENTION_DAYS` | No | `30` | Snapshots in `GRID_CODE_DIR` that no run has used for this many days are deleted (opportunistically, after each delivery). `0` keeps them for ever. See *Shared volume* under Grid |
 | `SMTP_HOST` / `SMTP_PORT` | No | — / `587` | Scheduler SMTP server and port. Admin Panel → Server Config can override these |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | No | — | Optional SMTP login |
-| `SMTP_FROM_EMAIL` / `SMTP_FROM_NAME` | No | — / `Amplify Scheduler` | Sender identity for schedule completion messages |
+| `SMTP_FROM_EMAIL` / `SMTP_FROM_NAME` | No | — / `<project name> Scheduler` | Sender identity for schedule completion messages |
+| `AMPLIFY_PROJECT_NAME` | No | `Amplify QEA Grid` | Initial project name when Admin Panel → Server Config has not saved one. Admin-saved branding takes precedence |
 | `SMTP_SECURITY` | No | `starttls` | `starttls`, `ssl`, or `none` |
 | `SMTP_TIMEOUT` | No | `20` | SMTP timeout in seconds (`5`–`120`) |
 | `AMPLIFY_PUBLIC_URL` | No | — | Optional public base URL used for Amplify and shared-report links in completion emails |
@@ -516,6 +542,10 @@ Scheduler tracks the actual coordinator run after launching. Once it is complete
 - **Disabled accounts**: rejected at auth middleware level
 - **Admin-only**: credential management, user management, activity log
 - **Activity logging**: all logins, registrations, and admin actions recorded with IP
+
+### Product branding
+
+An admin can set the project name and upload a PNG, JPEG, or WebP logo under **Admin Panel → Server Config → Product branding**. The setting is global: QEA's sign-in and app pages, dynamic browser titles, Jira Hub, and Scheduler email use it. Uploaded files are limited to 2 MiB and 4096 × 4096 pixels. Both `server_config.json` and the logo under `/app/data/branding/` must remain on the persistent Amplify volume; QEA and Jira Hub use the same data volume in the provided deployment manifests.
 
 ---
 

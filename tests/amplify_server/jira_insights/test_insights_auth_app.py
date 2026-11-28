@@ -2,6 +2,7 @@
 
 Renders the real app.py with Streamlit's AppTest. Needs the Insights dependencies; skipped without them.
 """
+import base64
 import time
 from pathlib import Path
 
@@ -14,12 +15,17 @@ import streamlit as st  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from amplify_server import sso  # noqa: E402
+from amplify_server import branding  # noqa: E402
 from amplify_server.auth_utils import generate_jwt  # noqa: E402
 from amplify_server.config import settings  # noqa: E402
 from jira_insights import settings as insights_settings  # noqa: E402
 
 APP = Path(__file__).resolve().parents[3] / "src" / "jira_insights" / "app.py"
 SIDEBAR_MARKER = "New dataset from JQL"       # an expander that exists only for signed-in users
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4"
+    "DwABBAEAX+XDSwAAAABJRU5ErkJggg=="
+)
 
 
 @pytest.fixture(autouse=True)
@@ -84,6 +90,21 @@ def test_a_valid_token_signs_in_without_a_form():
     at = run(sso=sso.issue_insights_token(5, "sam"))
     assert signed_in(at) and not shows_sign_in_form(at) and shows_workspace(at)
     assert at.session_state["ji_auth_user_id"] == 5 and at.session_state["ji_auth_username"] == "sam"
+
+
+def test_saved_product_branding_appears_on_jira_hub_sign_in_and_workspace():
+    branding.save_project_name("Commerce Quality")
+    branding.save_logo(PNG)
+
+    signed_out = run()
+    signed_out_html = " ".join(item.value for item in signed_out.markdown)
+    assert "Commerce Quality" in signed_out_html
+    assert "data:image/png;base64," in signed_out_html
+
+    signed_in_page = run(sso=sso.issue_insights_token(5, "sam"))
+    signed_in_html = " ".join(item.value for item in signed_in_page.markdown)
+    assert "Commerce Quality · Jira Hub" in signed_in_html
+    assert "data:image/png;base64," in signed_in_html
 
 
 def test_the_token_is_removed_from_the_url_after_use():

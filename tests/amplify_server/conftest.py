@@ -35,7 +35,7 @@ def app(data_dir):
     """Flask app with the auth, admin, config and insights blueprints."""
     from flask import Flask
     flask_app = Flask(__name__)
-    for name in ("auth", "admin", "config", "insights"):
+    for name in ("auth", "admin", "config", "insights", "branding"):
         flask_app.register_blueprint(importlib.import_module(f"amplify_server.routes.{name}").bp)
     return flask_app
 

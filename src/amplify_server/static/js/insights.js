@@ -65,7 +65,7 @@ async function _insightsStatus() {
 
 async function loadInsights() {
   const s = await _insightsStatus();
-  if (!s) return _insightsFail('Cannot reach the Amplify QEA Grid server.', '');
+  if (!s) return _insightsFail(`Cannot reach the ${window.APP_BRAND_NAME || 'Amplify QEA Grid'} server.`, '');
   if (s.healthy) return _insightsEmbed(s);
   insightsStart();
 }

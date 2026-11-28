@@ -354,6 +354,7 @@ function checkScheduler() {
   ])}; _sRenderExecutions();`);
   const text = (node) => [node?.textContent || '', ...(node?.children || []).map(text)].join('');
   if (!text(els.schedList).includes(H1)) problems.push('scheduler list: hostile schedule name was not rendered as text');
+  if (!text(els.schedList).includes('Run now')) problems.push('scheduler list: schedule cards lack Run now');
   if (!text(els.schedExecutionBody).includes(H3)) problems.push('scheduler executions: hostile error was not rendered as text');
   if (!text(els.schedExecutionBody).includes(H2)) problems.push('scheduler executions: execution id was not rendered as text');
   if (!text(els.schedExecutionBody).includes('View report')) {

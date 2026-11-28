@@ -7,6 +7,7 @@ Everything user-provided (dataset and report names) is HTML-escaped.
 """
 from __future__ import annotations
 
+import base64
 import html
 import re
 import zlib
@@ -26,6 +27,8 @@ _COMPONENTS = """
     width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; font-size: 15px;
     background: linear-gradient(180deg, #4da3ff, #0071e3); box-shadow: 0 1px 2px rgba(0,0,0,.2), inset 0 .5px 0 rgba(255,255,255,.4);
   }
+  .ji-brand-mark.custom { background: transparent; box-shadow: none; }
+  .ji-brand-mark img { display:block; width:100%; height:100%; object-fit:contain; padding:2px; }
   .ji-brand-name { font-size: 18px; font-weight: 600; letter-spacing: -.02em; color: var(--ji-text) !important; }
   .ji-hero-title { font-size: 28px; font-weight: 700; line-height: 1.12; letter-spacing: -.03em; color: var(--ji-text) !important; }
   .ji-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 16px; }
@@ -383,8 +386,24 @@ def accent_for(key: str) -> str:
 
 
 def brand() -> None:
-    st.markdown('<div class="ji-brand"><div class="ji-brand-mark">📈</div>'
-                '<div class="ji-brand-name">Jira Hub</div></div>', unsafe_allow_html=True)
+    from amplify_server.branding import load_branding, logo_details
+
+    branding = load_branding()
+    path, mime = logo_details()
+    custom_class = ""
+    mark = "📈"
+    if path and mime:
+        try:
+            data = base64.b64encode(path.read_bytes()).decode("ascii")
+            mark = f'<img src="data:{mime};base64,{data}" alt="">'
+            custom_class = " custom"
+        except OSError:
+            st.caption("The configured project logo could not be read; showing the Jira Hub icon.")
+    st.markdown(
+        f'<div class="ji-brand"><div class="ji-brand-mark{custom_class}">{mark}</div>'
+        f'<div class="ji-brand-name">{html.escape(branding["project_name"])} · Jira Hub</div></div>',
+        unsafe_allow_html=True,
+    )
 
 
 def swatches(colors) -> None:

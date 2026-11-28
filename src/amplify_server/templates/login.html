@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Amplify QEA Grid — Sign In</title>
+  <title>{{ branding.project_name }} — Sign In</title>
   <link rel="stylesheet" href="/static/css/amplify.css">
   <style>
     body { justify-content: center; align-items: center; overflow: auto; }
@@ -62,8 +62,10 @@
 
 <div class="auth-card">
   <div class="auth-header">
-    <div class="auth-logo" aria-hidden="true">⚡</div>
-    <h1>Amplify <span>QEA Grid</span></h1>
+    <div class="auth-logo{% if branding.has_logo %} brand-logo-custom{% endif %}" aria-hidden="true">
+      {% if branding.has_logo %}<img src="{{ branding.logo_url }}" alt="">{% else %}⚡{% endif %}
+    </div>
+    <h1>{{ branding.project_name }}</h1>
     <div class="subtitle">Sign in to your workspace</div>
   </div>
 

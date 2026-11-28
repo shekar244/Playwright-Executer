@@ -49,7 +49,7 @@
                                                              └─────────────────────────┘
 ```
 
-The Amplify PVC is also the durable home for each user's `grid_test_data` uploads. Grid test-data snapshots are copied to the coordinator PVC per run, then extracted by each runner at `/tmp/grid_test_data` for one chunk only; no shared runner data volume is needed.
+The Amplify PVC is also the durable home for each user's `grid_test_data` uploads and for the server-wide project name and uploaded logo (`server_config.json` and `branding/`). QEA and Jira Hub share that branding, and Scheduler emails read it from the same volume. Grid test-data snapshots are copied to the coordinator PVC per run, then extracted by each runner at `/tmp/grid_test_data` for one chunk only; no shared runner data volume is needed.
 
 ---
 
@@ -243,6 +243,12 @@ pod token is generated, but the database login is never silently rotated.
 
 The Coordinator image and runner images must be pushed to JFrog or the OpenShift internal registry before starting runners.
 
+The root [azure-pipelines.yml](../azure-pipelines.yml) can build/push only changed components and optionally deploy them
+here. Queue it with `deploymentTarget=openshift`, set `OC_SERVER` plus secret `OC_TOKEN`, and use the
+`jfrog-docker-connection` Docker service connection (or rename the parameter). `forceDeployAll=true` is the
+explicit first-deploy/redeploy-all path; `forceBuildAll=true` also rebuilds every image. The deploy jobs preserve
+existing `playwright-db-credentials`, so the PostgreSQL login remains aligned with its PVC.
+
 ```bash
 docker build -f Dockerfile.coordinator -t <registry>/playwright-coordinator:latest .
 docker push <registry>/playwright-coordinator:latest
@@ -347,7 +353,8 @@ oc set image deployment/amplify-qea-grid \
 │  │                                               │   │
 │  │  /app/data/ ← PVC (10Gi)                     │   │
 │  │    ├── amplify.db           (user database)   │   │
-│  │    ├── server_config.json   (Jira/Zephyr)     │   │
+│  │    ├── server_config.json   (shared config)   │   │
+│  │    ├── branding/            (uploaded logo)   │   │
 │  │    └── workspaces/                            │   │
 │  │        ├── 1/  (user 1)                       │   │
 │  │        │   ├── config/config.json             │   │

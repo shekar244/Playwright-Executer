@@ -87,6 +87,15 @@ All routes that read/write config now use `UserConfigReader(g.user.id)` instead 
 - `src/amplify_server/routes/dashboard.py` — Needs `@require_auth` and user-scoped history
 - Other route files similarly updated
 
+### Server-wide product branding
+
+Branding is intentionally separate from user config. The admin-saved project name and
+the selected logo file are stored in `server_config.json`; uploaded raster logo bytes
+live under the data volume's `branding/` directory. The public `/branding/logo` route
+serves the configured file with a fixed URL and image-only content type, while the Admin
+API owns replacement and removal. Flask templates, Jira Hub, and Scheduler notification
+composition all read the same shared config so branding does not vary by user.
+
 ---
 
 ### 4. Frontend Authentication

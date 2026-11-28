@@ -520,10 +520,13 @@ function _sRenderList() {
     return;
   }
   _sJobs.forEach(job => {
+    const card = document.createElement('div');
+    card.className = `sched-item${job.id === _sEditingId ? ' active' : ''}`;
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = `sched-item${job.id === _sEditingId ? ' active' : ''}`;
+    button.className = 'sched-item-select';
     button.dataset.schedJob = job.id;
+    button.title = `Edit ${job.name}`;
     const name = document.createElement('div');
     name.className = 'sched-item-name';
     const state = document.createElement('span');
@@ -553,7 +556,17 @@ function _sRenderList() {
       ? `Next ${_sFormatDate(job.next_run)} · ${_sList(job.config?.tests).length} selections`
       : `${job.last_run_at ? `Last run ${_sRelative(job.last_run_at)}` : 'Ready for a manual or external run'}`;
     button.append(name, meta, sub);
-    root.append(button);
+    const actions = document.createElement('div');
+    actions.className = 'sched-item-actions';
+    const run = document.createElement('button');
+    run.type = 'button';
+    run.className = 'btn btn-sm';
+    run.dataset.schedRunNow = job.id;
+    run.textContent = 'Run now';
+    run.title = `Queue ${job.name} immediately`;
+    actions.append(run);
+    card.append(button, actions);
+    root.append(card);
   });
 }
 
@@ -717,16 +730,30 @@ async function _sSave() {
   }
 }
 
-async function _sRunNow() {
-  if (!_sEditingId) { _sMessage('Save the schedule before running it.', 'err'); return; }
+async function _sRunJob(jobId, button = null) {
+  if (!jobId) { _sMessage('Save the schedule before running it.', 'err'); return; }
+  const label = button?.textContent || '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Queuing…';
+  }
   _sMessage('Queuing Grid run…');
   try {
-    const data = await _sFetch(`/api/scheduler/jobs/${encodeURIComponent(_sEditingId)}/run`, { method: 'POST' });
+    const data = await _sFetch(`/api/scheduler/jobs/${encodeURIComponent(jobId)}/run`, { method: 'POST' });
     _sMessage(`Queued execution ${data.execution_id}`, 'ok');
     setTimeout(() => _sRefreshData(true).catch(() => {}), 500);
   } catch (error) {
     _sMessage(error.message, 'err');
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = label;
+    }
   }
+}
+
+async function _sRunNow() {
+  await _sRunJob(_sEditingId, _sEl('schedRunNow'));
 }
 
 async function _sDelete() {
@@ -831,6 +858,13 @@ function _sBind() {
     _sUpdatePreview();
   });
   _sEl('schedList').addEventListener('click', event => {
+    const run = event.target.closest('[data-sched-run-now]');
+    if (run) {
+      event.preventDefault();
+      event.stopPropagation();
+      _sRunJob(run.dataset.schedRunNow, run);
+      return;
+    }
     const button = event.target.closest('[data-sched-job]');
     if (!button) return;
     const job = _sJobs.find(item => item.id === button.dataset.schedJob);

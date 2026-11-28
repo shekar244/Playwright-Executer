@@ -14,6 +14,8 @@ Started from the Jira Hub tab, or standalone from the tool root:
 """
 from __future__ import annotations
 
+import base64
+import html
 import os
 import sys
 from pathlib import Path
@@ -30,11 +32,16 @@ from jira_insights.settings import workspace_dir  # noqa: E402
 from jira_insights.store import Store  # noqa: E402
 from jira_insights.ui import builder, dashboard, data_source, data_view, explorer, sprint_view  # noqa: E402
 from jira_insights.ui.style import hero, inject_css  # noqa: E402
+from amplify_server.branding import load_branding, logo_details  # noqa: E402
 from amplify_server.sso import verify_insights_token  # noqa: E402
 
 VIEWS = {"Dashboard": "📊", "Sprint Reports": "🏃", "Report Builder": "🧮", "Explorer": "🎨", "Data": "🗃️"}
 
-st.set_page_config(page_title="Jira Hub", page_icon="📈", layout="wide",
+_brand = load_branding()
+_brand_name = _brand["project_name"]
+_brand_logo_path, _brand_logo_mime = logo_details()
+st.set_page_config(page_title=f"{_brand_name} — Jira Hub",
+                   page_icon=str(_brand_logo_path) if _brand_logo_path else "📈", layout="wide",
                    initial_sidebar_state="expanded")
 
 ss = st.session_state
@@ -99,21 +106,33 @@ if not _logged_in:
 
     _sp1, _login_col, _sp2 = st.columns([1, 1, 1])
     with _login_col:
-        st.markdown("""
+        if _brand_logo_path and _brand_logo_mime:
+            try:
+                _logo_data = base64.b64encode(_brand_logo_path.read_bytes()).decode("ascii")
+                _login_logo = (
+                    f'<img src="data:{_brand_logo_mime};base64,{_logo_data}" alt="" '
+                    'style="display:block;width:100%;height:100%;object-fit:contain;padding:2px;">'
+                )
+            except OSError:
+                _login_logo = "⚡"
+                st.warning("The configured project logo could not be read; showing the default logo.")
+        else:
+            _login_logo = "⚡"
+        st.markdown(f"""
         <div style="text-align:center;margin:12vh 0 24px;">
             <div style="width:48px;height:48px;border-radius:13px;margin:0 auto 14px;
                  background:linear-gradient(135deg,#0071e3,#0a7f99);color:#fff;
                  display:flex;align-items:center;justify-content:center;font-size:22px;
-                 box-shadow:0 2px 8px rgba(0,113,227,.3);">⚡</div>
-            <div style="font-size:24px;font-weight:800;letter-spacing:-0.03em;">Amplify <span style="color:#6e6e73;font-weight:400;">QEA</span></div>
+                 box-shadow:0 2px 8px rgba(0,113,227,.3);">{_login_logo}</div>
+            <div style="font-size:24px;font-weight:800;letter-spacing:-0.03em;">{html.escape(_brand_name)}</div>
             <div style="color:#6e6e73;font-size:13px;margin-top:6px;">Jira Hub</div>
         </div>
         """, unsafe_allow_html=True)
 
         if ss.pop("ji_sso_rejected", False):
             st.info("That sign-in link has expired or was already used. Sign in below, "
-                    "or reopen Jira Hub from Amplify QEA Grid. If this keeps happening, ask an admin to "
-                    "check that Amplify QEA Grid and Jira Hub are set up with the same JWT_SECRET_KEY.")
+                    f"or reopen Jira Hub from {_brand_name}. If this keeps happening, ask an admin to "
+                    f"check that {_brand_name} and Jira Hub are set up with the same JWT_SECRET_KEY.")
 
         _login_tab, _register_tab = st.tabs(["Sign In", "Create Account"])
 

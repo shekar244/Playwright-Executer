@@ -11,7 +11,7 @@ import streamlit as st
 from ..charts import DEFAULT_THEME, THEMES
 from ..jira_client import JiraClient, JiraError
 from ..options import get_options
-from ..settings import SETUP_BY_ADMIN, load_jira_settings
+from ..settings import load_jira_settings, setup_by_admin_message
 from ..store import Store
 from ..transform import DEFAULT_SKIP_FIELDS, SKIP_FIELD_GROUPS, _ALWAYS_SPECIAL, frame_from_export, issues_to_frame
 from .. import zephyr
@@ -110,7 +110,7 @@ def render_sidebar(store: Store) -> Dataset | None:
         if settings.configured:
             st.caption(f"🟢 Jira · {urlparse(settings.url).netloc}")
         else:
-            st.caption("⚪ Jira isn't configured yet. " + SETUP_BY_ADMIN
+            st.caption("⚪ Jira isn't configured yet. " + setup_by_admin_message()
                        + (" Meanwhile you can upload a Jira export below." if opts["src_upload"] else ""))
 
         if datasets:

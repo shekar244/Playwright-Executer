@@ -36,6 +36,9 @@ def test_scheduler_ui_contains_weekdays_multiple_times_tests_and_external_inputs
     assert "input.style.width = `${Math.min(56, longest + 4)}ch`;" in script
     assert "reportButton.dataset.schedReport = item.run_id;" in script
     assert "dashViewReport(reportButton.dataset.schedReport, '', 'grid');" in script
+    assert "run.dataset.schedRunNow = job.id;" in script
+    assert "_sRunJob(run.dataset.schedRunNow, run);" in script
+    assert ".sched-item-actions .btn-sm" in body
     assert ".sched-args { display:flex; flex-wrap:wrap;" in body
     assert ".sched-arg-choice select { box-sizing:border-box; max-width:100%; }" in body
 

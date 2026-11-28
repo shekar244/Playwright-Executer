@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Amplify QEA Grid — Admin</title>
+  <title>{{ branding.project_name }} — Admin</title>
   <link rel="stylesheet" href="/static/css/amplify.css">
   <style>
     body { overflow: auto; flex-direction: column; }
@@ -188,8 +188,10 @@
 <div class="admin-topbar">
   <a href="/" class="back-link">← App</a>
   <div class="header-logo">
-    <div class="logo-mark" aria-hidden="true" style="width:24px;height:24px;font-size:12px;border-radius:6px;">⚡</div>
-    <h1>Admin <span>Panel</span></h1>
+    <div class="logo-mark{% if branding.has_logo %} brand-logo-custom{% endif %}" aria-hidden="true" style="width:24px;height:24px;font-size:12px;border-radius:6px;">
+      {% if branding.has_logo %}<img src="{{ branding.logo_url }}" alt="">{% else %}⚡{% endif %}
+    </div>
+    <h1>{{ branding.project_name }} <span>Admin</span></h1>
   </div>
   <div class="spacer"></div>
   <div class="user-info">Signed in as <strong>{{ user.username }}</strong></div>
@@ -234,6 +236,36 @@
   <div class="admin-tab-pane" id="admin-pane-server">
   <div class="admin-section">
     <div class="admin-section-header">
+      Product branding
+      <span class="count-badge">server-wide</span>
+    </div>
+    <div style="padding:16px 18px;display:flex;flex-direction:column;gap:14px;">
+      <div class="hint">This name and logo appear throughout the application, sign-in, Jira Hub, and Scheduler emails.</div>
+      <div style="display:grid;grid-template-columns:minmax(220px,1fr) auto;gap:14px;align-items:end;">
+        <div class="field">
+          <label for="branding_project_name" style="font-size:11px;font-weight:600;">Project name</label>
+          <input type="text" id="branding_project_name" maxlength="80" value="{{ branding.project_name }}">
+        </div>
+        <button type="button" class="btn btn-accent" onclick="saveProjectBranding()">Save name</button>
+      </div>
+      <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
+        <div class="logo-mark{% if branding.has_logo %} brand-logo-custom{% endif %}" id="brandingLogoPreview" style="width:64px;height:64px;border-radius:12px;">
+          {% if branding.has_logo %}<img src="{{ branding.logo_url }}" alt="Current project logo">{% else %}⚡{% endif %}
+        </div>
+        <div class="field" style="flex:1;min-width:220px;">
+          <label for="branding_logo_file" style="font-size:11px;font-weight:600;">Logo image</label>
+          <input type="file" id="branding_logo_file" accept="image/png,image/jpeg,image/webp">
+          <div class="hint">PNG, JPEG, or WebP. Maximum 2 MiB and 4096 × 4096 pixels.</div>
+        </div>
+        <button type="button" class="btn" onclick="uploadProjectLogo()">Upload logo</button>
+        <button type="button" class="btn btn-danger" onclick="removeProjectLogo()" id="brandingRemoveLogo"{% if not branding.has_logo %} disabled{% endif %}>Use default logo</button>
+      </div>
+      <div id="brandingStatus" class="hint" style="display:none;"></div>
+    </div>
+  </div>
+
+  <div class="admin-section">
+    <div class="admin-section-header">
       Server Secrets — Jira / Zephyr
       <span class="count-badge" id="secretsSource">loading</span>
     </div>
@@ -262,7 +294,7 @@
     </div>
     <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
       <div class="hint">Shared outgoing mail settings for Scheduler completion emails. Environment values are used
-        until an admin saves values here. The password is masked and never returned in plaintext. Set a public Amplify
+        until an admin saves values here. The password is masked and never returned in plaintext. Set a public application
         URL if email bodies should include a link back to the app.</div>
       <div class="sc-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
         <div class="field"><label style="font-size:11px;font-weight:600;">SMTP host</label><input type="text" id="smtp_host" placeholder="smtp.company.com"></div>
@@ -270,11 +302,11 @@
         <div class="field"><label style="font-size:11px;font-weight:600;">Username</label><input type="text" id="smtp_username" autocomplete="off"></div>
         <div class="field"><label style="font-size:11px;font-weight:600;">Password</label><input type="password" id="smtp_password" autocomplete="new-password"></div>
         <div class="field"><label style="font-size:11px;font-weight:600;">From email</label><input type="email" id="smtp_from_email" placeholder="qa-automation@company.com"></div>
-        <div class="field"><label style="font-size:11px;font-weight:600;">From name</label><input type="text" id="smtp_from_name" value="Amplify Scheduler"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">From name</label><input type="text" id="smtp_from_name" value="{{ branding.project_name }} Scheduler"></div>
         <div class="field"><label style="font-size:11px;font-weight:600;">Security</label>
           <select id="smtp_security"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option><option value="none">None</option></select></div>
         <div class="field"><label style="font-size:11px;font-weight:600;">Timeout (seconds)</label><input type="number" id="smtp_timeout" min="5" max="120" value="20"></div>
-        <div class="field"><label style="font-size:11px;font-weight:600;">Public Amplify URL</label><input type="url" id="smtp_public_url" placeholder="https://amplify.company.com"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">Public application URL</label><input type="url" id="smtp_public_url" placeholder="https://amplify.company.com"></div>
         <div class="field" style="display:flex;align-items:flex-end;">
           <button type="button" class="btn btn-accent" onclick="saveSmtpConfig()" style="width:100%;">Save Scheduler Email</button>
         </div>
@@ -463,6 +495,95 @@ async function api(url, opts) {
   return fetch(url, opts).then(r => r.json());
 }
 
+window.APP_BRAND_NAME = {{ branding.project_name|tojson }};
+
+function setBrandingStatus(message, ok = true) {
+  const status = document.getElementById('brandingStatus');
+  status.style.display = 'block';
+  status.style.color = ok ? 'var(--green)' : 'var(--red)';
+  status.textContent = message;
+}
+
+function renderProductBranding(value) {
+  window.APP_BRAND_NAME = value.project_name;
+  document.title = `${value.project_name} — Admin`;
+  const heading = document.querySelector('.admin-topbar h1');
+  const suffix = document.createElement('span');
+  suffix.textContent = 'Admin';
+  heading.replaceChildren(document.createTextNode(`${value.project_name} `), suffix);
+  document.getElementById('branding_project_name').value = value.project_name;
+
+  for (const mark of [
+    document.getElementById('brandingLogoPreview'),
+    document.querySelector('.admin-topbar .logo-mark'),
+  ]) {
+    mark.replaceChildren();
+    mark.classList.toggle('brand-logo-custom', value.has_logo);
+    if (value.has_logo) {
+      const image = document.createElement('img');
+      image.src = `${value.logo_url}?v=${Date.now()}`;
+      image.alt = mark.id ? 'Current project logo' : '';
+      mark.appendChild(image);
+    } else {
+      mark.textContent = '⚡';
+    }
+  }
+  document.getElementById('brandingRemoveLogo').disabled = !value.has_logo;
+}
+
+async function loadProductBranding() {
+  const value = await api('/api/admin/branding');
+  if (!value.error) renderProductBranding(value);
+}
+
+async function saveProjectBranding() {
+  setBrandingStatus('Saving…');
+  const result = await api('/api/admin/branding', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_name: document.getElementById('branding_project_name').value }),
+  });
+  if (!result.ok) {
+    setBrandingStatus(result.error || 'Could not save the project name', false);
+    return;
+  }
+  renderProductBranding(result.branding);
+  setBrandingStatus('Project name saved. New pages and emails will use it immediately.');
+  loadActivity();
+}
+
+async function uploadProjectLogo() {
+  const input = document.getElementById('branding_logo_file');
+  if (!input.files?.length) {
+    setBrandingStatus('Choose a PNG, JPEG, or WebP logo first', false);
+    return;
+  }
+  setBrandingStatus('Uploading…');
+  const data = new FormData();
+  data.append('logo', input.files[0]);
+  const result = await fetch('/api/admin/branding/logo', { method: 'POST', body: data }).then(r => r.json());
+  if (!result.ok) {
+    setBrandingStatus(result.error || 'Could not upload the logo', false);
+    return;
+  }
+  input.value = '';
+  renderProductBranding(result.branding);
+  setBrandingStatus('Logo uploaded. New pages and emails will use it immediately.');
+  loadActivity();
+}
+
+async function removeProjectLogo() {
+  setBrandingStatus('Restoring the default logo…');
+  const result = await api('/api/admin/branding/logo', { method: 'DELETE' });
+  if (!result.ok) {
+    setBrandingStatus(result.error || 'Could not remove the logo', false);
+    return;
+  }
+  renderProductBranding(result.branding);
+  setBrandingStatus('Default lightning logo restored');
+  loadActivity();
+}
+
 async function loadMetrics() {
   const m = await api('/api/admin/metrics');
   document.getElementById('metricsGrid').innerHTML = `
@@ -605,7 +726,7 @@ async function loadServerSecrets() {
   set('smtp_username', smtp.username);
   set('smtp_password', smtp.password);
   set('smtp_from_email', smtp.from_email);
-  set('smtp_from_name', smtp.from_name || 'Amplify Scheduler');
+  set('smtp_from_name', smtp.from_name || `${window.APP_BRAND_NAME || 'Amplify QEA Grid'} Scheduler`);
   set('smtp_security', smtp.security || 'starttls');
   set('smtp_timeout', smtp.timeout || 20);
   set('smtp_public_url', smtp.public_url);
@@ -901,6 +1022,7 @@ async function saveFlags(name) {
 loadMetrics();
 loadUsers();
 loadActivity();
+loadProductBranding();
 loadServerSecrets();
 loadGridCoordinator();
 loadGridArgs();

@@ -227,13 +227,16 @@
 .sched-sidebar { padding:0; overflow:hidden; position:sticky; top:12px; }
 .sched-sidebar .dash-card-title { padding:14px 16px; }
 .sched-list { display:flex; flex-direction:column; border-top:1px solid var(--border); max-height:720px; overflow:auto; }
-.sched-item { appearance:none; border:0; border-bottom:1px solid var(--border); background:transparent; text-align:left;
-  padding:13px 14px; color:var(--text); font:inherit; cursor:pointer; }
+.sched-item { border-bottom:1px solid var(--border); background:transparent; padding:10px 12px 11px; color:var(--text); }
 .sched-item:hover { background:var(--surface2); }
 .sched-item.active { background:var(--accent-glow); box-shadow:inset 3px 0 var(--accent); }
+.sched-item-select { appearance:none; width:100%; border:0; background:transparent; text-align:left;
+  padding:3px 2px 0; color:inherit; font:inherit; cursor:pointer; }
 .sched-item-name { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:700; }
 .sched-item-meta { display:flex; flex-wrap:wrap; gap:5px; margin-top:7px; }
 .sched-item-sub { color:var(--text-dim); font-size:11px; margin-top:7px; line-height:1.45; }
+.sched-item-actions { display:flex; justify-content:flex-end; margin-top:8px; }
+.sched-item-actions .btn-sm { padding:4px 10px; }
 .sched-badge { display:inline-flex; border:1px solid var(--border); border-radius:999px; padding:2px 7px;
   font-size:10px; color:var(--text-muted); background:var(--surface3); }
 .sched-badge.on { color:var(--green); background:var(--green-glow); border-color:var(--green); }

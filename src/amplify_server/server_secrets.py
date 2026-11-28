@@ -24,6 +24,7 @@ Environment variables (highest priority):
   SMTP_SECURITY        — none, starttls or ssl
   SMTP_TIMEOUT         — Connection timeout in seconds
   AMPLIFY_PUBLIC_URL   — Public base URL linked from completion emails
+  AMPLIFY_PROJECT_NAME — Initial display name until an admin saves one
 
 Server config file (second priority):
   /app/data/server_config.json  (container)
@@ -40,7 +41,8 @@ Server config file (second priority):
       "project_key": "...",
       "verify_ssl": false
     },
-    "smtp": { "host": "...", "from_email": "qa@company.com", "security": "starttls" }
+    "smtp": { "host": "...", "from_email": "qa@company.com", "security": "starttls" },
+    "branding": { "project_name": "Quality Portal", "logo_file": "logo-<id>.png" }
   }
 """
 import json
@@ -142,7 +144,7 @@ def load_smtp_config() -> dict:
         "username": env("SMTP_USERNAME", "").strip(),
         "password": env("SMTP_PASSWORD", "").strip(),
         "from_email": env("SMTP_FROM_EMAIL", "").strip(),
-        "from_name": env("SMTP_FROM_NAME", "Amplify Scheduler").strip(),
+        "from_name": env("SMTP_FROM_NAME", "").strip(),
         "security": env("SMTP_SECURITY", "starttls").strip().lower(),
         "timeout": env("SMTP_TIMEOUT", "20").strip(),
         "public_url": env("AMPLIFY_PUBLIC_URL", "").strip().rstrip("/"),
@@ -150,6 +152,9 @@ def load_smtp_config() -> dict:
     saved = _load_server_file().get("smtp", {})
     if isinstance(saved, dict):
         config.update({key: value for key, value in saved.items() if value not in (None, "")})
+    if not config["from_name"]:
+        from amplify_server.branding import load_branding
+        config["from_name"] = f"{load_branding()['project_name']} Scheduler"
     try:
         config["port"] = int(config.get("port") or 587)
     except (TypeError, ValueError):
