@@ -168,13 +168,18 @@ if "%SKIP_BACKUP%"=="0" (
 
     if "%SKIP_AMPLIFY%"=="0" (
         set "AMP_POD="
-        for /f "usebackq delims=" %%i in (`oc get pod -l app=amplify-qea-grid -o "jsonpath={.items[0].metadata.name}"`) do set "AMP_POD=%%i"
+        set "AMP_POD_FILE=%TEMP%\amplify-pod-%RANDOM%.txt"
+        oc get pod -l "app=amplify-qea-grid" --field-selector "status.phase=Running" -o "jsonpath={.items[0].metadata.name}" > "!AMP_POD_FILE!" 2>nul
+        if exist "!AMP_POD_FILE!" (
+            set /p AMP_POD=<"!AMP_POD_FILE!"
+            del /f /q "!AMP_POD_FILE!" >nul 2>&1
+        )
         if not defined AMP_POD (
             echo ERROR: Could not find a running amplify-qea-grid pod for backup.
             exit /b 1
         )
         mkdir "!BACKUP_DIR!\amplify-data" >nul 2>&1
-        oc rsync "!AMP_POD!:/app/data/" "!BACKUP_DIR!\amplify-data\"
+        oc rsync "!AMP_POD!:/app/data/" "!BACKUP_DIR!\amplify-data"
         if errorlevel 1 (
             echo ERROR: Amplify /app/data backup failed.
             exit /b 1
@@ -186,21 +191,21 @@ if "%SKIP_BACKUP%"=="0" (
 :: 5. Pause persistent runner deployments (recording current replicas) and remove old runner Jobs
 set "RUNNER_FILE=%TEMP%\amplify-runner-replicas-%RANDOM%.txt"
 if exist "%RUNNER_FILE%" del /f /q "%RUNNER_FILE%" >nul 2>&1
-oc get deployment -l app=playwright-runner -o "go-template={{range .items}}{{.metadata.name}}={{.spec.replicas}}{{println}}{{end}}" > "%RUNNER_FILE%" 2>nul
+oc get deployment -l "app=playwright-runner" -o "go-template={{range .items}}{{.metadata.name}}={{.spec.replicas}}{{println}}{{end}}" > "%RUNNER_FILE%" 2>nul
 
 echo.
 echo === Pausing runner deployments and cleaning up Jobs ===
 for /f "usebackq tokens=1,2 delims==" %%a in ("%RUNNER_FILE%") do (
     if not "%%a"=="" (
         echo   Scaling deployment/%%a to 0 -- previous replicas: %%b
-        oc scale deployment/%%a --replicas=0
+        oc scale "deployment/%%a" "--replicas=0"
         if errorlevel 1 (
             del /f /q "%RUNNER_FILE%" >nul 2>&1
             exit /b 1
         )
     )
 )
-oc delete job -l app=playwright-runner --ignore-not-found=true >nul 2>&1
+oc delete job -l "app=playwright-runner" --ignore-not-found=true >nul 2>&1
 
 :: 6. Drop & recreate Grid PostgreSQL
 if "%SKIP_GRID%"=="0" (

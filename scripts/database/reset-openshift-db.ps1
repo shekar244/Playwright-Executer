@@ -139,11 +139,11 @@ if (-not $SkipBackup) {
         Write-Host "  Saved $pgOut"
     }
     if (-not $SkipAmplify) {
-        $ampPod = Get-OcValue @("get", "pod", "-l", "app=amplify-qea-grid", "-o", "jsonpath={.items[0].metadata.name}")
+        $ampPod = Get-OcValue @("get", "pod", "-l", "app=amplify-qea-grid", "--field-selector=status.phase=Running", "-o", "jsonpath={.items[0].metadata.name}")
         if (-not $ampPod) { throw "Could not find a running amplify-qea-grid pod" }
         $ampDir = Join-Path $backupDir "amplify-data"
         New-Item -ItemType Directory -Force -Path $ampDir | Out-Null
-        Invoke-Oc @("rsync", "${ampPod}:/app/data/", "$ampDir\")
+        Invoke-Oc @("rsync", "${ampPod}:/app/data/", $ampDir)
         Write-Host "  Saved $ampDir"
     }
 }
