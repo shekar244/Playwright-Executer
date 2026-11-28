@@ -134,6 +134,15 @@ apply_with_image() {
 \\        - name: jfrog-pull-secret" | \
     oc apply -f -
 }
+
+decode_secret() {
+  local encoded decoded
+  encoded="$(cat)"
+  decoded="$(printf '%s' "$encoded" | base64 --decode 2>/dev/null)" ||
+    decoded="$(printf '%s' "$encoded" | base64 -D)"
+  printf '%s' "$decoded"
+}
+
 apply_with_image opns/amplify-deployment.yaml "${FULL_IMAGE}"
 
 # Jira Hub in its own pod, at /jira-hub on the same host as QEA (same users, same workspaces: the
@@ -146,27 +155,47 @@ AMPLIFY_HOST=$(oc get route amplify-qea-grid -o jsonpath='{.spec.host}')
 sed "s|AMPLIFY_HOST|${AMPLIFY_HOST}|" opns/amplify-route-insights.yaml | oc apply -f -
 
 # Add Grid credentials and deploy the Grid backend.
-if [ -z "${GRID_API_TOKEN:-}" ]; then
-  GRID_API_TOKEN="$(openssl rand -hex 32)"
+if oc get secret playwright-db-credentials &>/dev/null; then
+  echo "  Reusing existing Grid database credentials so the PostgreSQL PVC keeps its current login."
+  GRID_API_TOKEN="$(oc get secret playwright-db-credentials -o jsonpath='{.data.api-token}' | decode_secret)"
+  POD_API_TOKEN="$(oc get secret playwright-db-credentials -o jsonpath='{.data.pod-api-token}' | decode_secret)"
+  PG_PASSWORD="$(oc get secret playwright-db-credentials -o jsonpath='{.data.postgres-password}' | decode_secret)"
+  DATABASE_URL="$(oc get secret playwright-db-credentials -o jsonpath='{.data.database-url}' | decode_secret)"
+  KEDA_CONNECTION="$(oc get secret playwright-db-credentials -o jsonpath='{.data.keda-connection}' | decode_secret)"
+  if [ -z "$PG_PASSWORD" ] || [ -z "$DATABASE_URL" ]; then
+    echo "playwright-db-credentials exists but is missing PostgreSQL connection data; repair it before deploying." >&2
+    exit 1
+  fi
+  if [ -z "$GRID_API_TOKEN" ]; then
+    GRID_API_TOKEN="$(openssl rand -hex 32)"
+    oc patch secret playwright-db-credentials --type merge \
+      -p "{\"stringData\":{\"api-token\":\"${GRID_API_TOKEN}\"}}" >/dev/null
+  fi
+  if [ -z "$POD_API_TOKEN" ]; then
+    POD_API_TOKEN="$(openssl rand -hex 32)"
+    oc patch secret playwright-db-credentials --type merge \
+      -p "{\"stringData\":{\"pod-api-token\":\"${POD_API_TOKEN}\"}}" >/dev/null
+  fi
+  if [ -z "$KEDA_CONNECTION" ]; then
+    KEDA_CONNECTION="$DATABASE_URL"
+    oc patch secret playwright-db-credentials --type merge \
+      -p "{\"stringData\":{\"keda-connection\":\"${KEDA_CONNECTION}\"}}" >/dev/null
+  fi
+else
+  GRID_API_TOKEN="${GRID_API_TOKEN:-$(openssl rand -hex 32)}"
+  POD_API_TOKEN="${POD_API_TOKEN:-$(openssl rand -hex 32)}"
+  PG_PASSWORD="${PG_PASSWORD:-$(openssl rand -hex 24)}"
+  DATABASE_URL="${DATABASE_URL:-postgresql://testuser:${PG_PASSWORD}@postgres-service:5432/testdb}"
+  KEDA_CONNECTION="${KEDA_CONNECTION:-postgresql://testuser:${PG_PASSWORD}@postgres-service.${OC_PROJECT}.svc.cluster.local:5432/testdb?sslmode=disable}"
+  oc create secret generic playwright-db-credentials \
+    --from-literal=postgres-user=testuser \
+    --from-literal=postgres-password="${PG_PASSWORD}" \
+    --from-literal=postgres-db=testdb \
+    --from-literal=api-token="${GRID_API_TOKEN}" \
+    --from-literal=pod-api-token="${POD_API_TOKEN}" \
+    --from-literal=database-url="${DATABASE_URL}" \
+    --from-literal=keda-connection="${KEDA_CONNECTION}"
 fi
-if [ -z "${POD_API_TOKEN:-}" ]; then
-  POD_API_TOKEN="$(openssl rand -hex 32)"
-fi
-if [ -z "${PG_PASSWORD:-}" ]; then
-  PG_PASSWORD="$(openssl rand -hex 24)"
-fi
-
-oc delete secret playwright-db-credentials --ignore-not-found=true
-DATABASE_URL="postgresql://testuser:${PG_PASSWORD}@postgres-service:5432/testdb"
-KEDA_CONNECTION="postgresql://testuser:${PG_PASSWORD}@postgres-service.${OC_PROJECT}.svc.cluster.local:5432/testdb?sslmode=disable"
-oc create secret generic playwright-db-credentials \
-  --from-literal=postgres-user=testuser \
-  --from-literal=postgres-password="${PG_PASSWORD}" \
-  --from-literal=postgres-db=testdb \
-  --from-literal=api-token="${GRID_API_TOKEN}" \
-  --from-literal=pod-api-token="${POD_API_TOKEN}" \
-  --from-literal=database-url="${DATABASE_URL}" \
-  --from-literal=keda-connection="${KEDA_CONNECTION}"
 
 oc patch secret amplify-secrets --type merge -p \
   "{\"stringData\":{\"grid-coordinator-url\":\"http://central-coordinator-svc:8000\",\"grid-api-token\":\"${GRID_API_TOKEN}\"}}" || true

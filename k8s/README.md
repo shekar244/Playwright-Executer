@@ -140,6 +140,41 @@ REGISTRY=registry.example.com REPOSITORY=docker-local NAMESPACE=amplify \
   k8s/deploy-grid.sh
 ```
 
+### Recover from an incompatible database
+
+Normal upgrades preserve rows and run startup migrations. The scripts under `scripts/database/` are an **explicit
+data-loss recovery path** for old databases whose tables no longer match the application:
+
+- `amplify-drop.sql` / `amplify-create.sql` reset only Amplify's SQLite application tables.
+- `grid-drop.sql` / `grid-create.sql` reset only the Grid PostgreSQL coordinator tables, including legacy `workers`.
+
+Nothing in a Deployment, Docker image, or deploy script runs the drop files automatically. Run them during a
+maintenance window:
+
+```bash
+AMPLIFY_POD=$(kubectl -n amplify get pod -l app=amplify-qea-grid -o name | head -n 1)
+kubectl -n amplify exec -i "$AMPLIFY_POD" -- python -c \
+  'import sqlite3,sys; c=sqlite3.connect("/app/data/amplify_server.db"); c.executescript(sys.stdin.read()); c.commit()' \
+  < scripts/database/amplify-drop.sql
+kubectl -n amplify exec -i "$AMPLIFY_POD" -- python -c \
+  'import sqlite3,sys; c=sqlite3.connect("/app/data/amplify_server.db"); c.executescript(sys.stdin.read()); c.commit()' \
+  < scripts/database/amplify-create.sql
+kubectl -n amplify delete "$AMPLIFY_POD"
+
+kubectl -n amplify exec -i statefulset/postgres-db -- sh -c \
+  'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < scripts/database/grid-drop.sql
+kubectl -n amplify exec -i statefulset/postgres-db -- sh -c \
+  'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < scripts/database/grid-create.sql
+kubectl -n amplify rollout restart deployment/central-coordinator
+kubectl -n amplify rollout status deployment/central-coordinator --timeout=180s
+```
+
+For managed PostgreSQL, run the Grid files with that database's admin connection instead of the StatefulSet. The
+database user must be allowed to create, alter and drop the coordinator tables. Deploy matching Amplify, coordinator,
+and runner image versions after resetting.
+
 ## Manifest files and the Grid backend
 
 Files are named `<system>-<resource>`, as in `opns/`: `amplify-*` for Amplify QEA and Jira Hub, `grid-*` for the Grid backend (`kustomization.yaml` keeps its name because kustomize requires it). `kubectl apply -k k8s/` deploys **Amplify only**. Each part of the Grid is its own directory, a separate kustomize base, applied on its own; none of them sets a namespace, so pass `-n <namespace>`.
