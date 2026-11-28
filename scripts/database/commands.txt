@@ -23,3 +23,35 @@ for table, names in expected.items():
     actual = {column['name'] for column in inspector.get_columns(table)}
     print(table, 'missing:', sorted(set(names.split()) - actual))
 PY
+
+
+
+
+id
+printf 'HOME=%s\nXDG_CONFIG_HOME=%s\nXDG_CACHE_HOME=%s\n' "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+ls -ld "${HOME:-/nonexistent}" /tmp
+if [ -n "$HOME" ] && [ -d "$HOME" ] && [ -w "$HOME" ]; then
+  echo 'HOME is writable'
+else
+  echo 'HOME is not writable'
+fi
+df -h /tmp /dev/shm
+microsoft-edge --version
+
+
+
+
+python - <<'PY'
+import os
+import tempfile
+from playwright.sync_api import sync_playwright
+
+with tempfile.TemporaryDirectory(prefix="edge-smoke-", dir="/tmp") as home:
+    os.environ["HOME"] = home
+    os.environ["XDG_CONFIG_HOME"] = os.path.join(home, "config")
+    os.environ["XDG_CACHE_HOME"] = os.path.join(home, "cache")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="msedge", headless=True)
+        print("Edge launched:", browser.version)
+        browser.close()
+PY
