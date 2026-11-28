@@ -489,11 +489,17 @@ The coordinator's database user needs `CREATE`, `ALTER`, and `DROP` permissions 
 recreation, keep the matching Amplify/coordinator/runner image versions; the old runner cannot consume the newest
 Grid lease fields.
 
-From Windows Terminal (PowerShell) with `oc` already authenticated and your target project selected (`oc project <ns>`),
+From Windows Terminal with `oc` already authenticated and your target project selected (`oc project <ns>`),
 you can run the interactive helper script that backs up both databases, pauses runners, applies the drop/create SQL
 scripts, restarts deployments, and verifies the recreated tables:
 
+```cmd
+:: Command Prompt (no PowerShell script-signing policy required):
+scripts\database\reset-openshift-db.bat
+```
+
 ```powershell
+# PowerShell:
 powershell -ExecutionPolicy Bypass -File .\scripts\database\reset-openshift-db.ps1
 ```
 
