@@ -8,3 +8,18 @@ python -c 'import sqlite3; c=sqlite3.connect("file:/app/data/amplify_server.db?m
 
 
 python -c 'from coordinator.db import engine; from sqlalchemy import inspect; print("\n".join(inspect(engine).get_table_names()))'
+
+python - <<'PY'
+from coordinator.db import engine
+from sqlalchemy import inspect
+
+expected = {
+    'runners': 'runner_id browser status current_chunk run_id environment started_at last_seen view_host view_secret',
+    'test_runs': 'run_id environment browsers tests chunk_size requested_by repo sha test_data_ref pytest_args created_at',
+    'test_queue': 'chunk_id run_id status browser environment tests assigned_runner results tests_passed tests_failed tests_skipped repo sha test_data_ref lease_token pytest_args created_at updated_at',
+}
+inspector = inspect(engine)
+for table, names in expected.items():
+    actual = {column['name'] for column in inspector.get_columns(table)}
+    print(table, 'missing:', sorted(set(names.split()) - actual))
+PY
