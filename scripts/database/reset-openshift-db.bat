@@ -1,4 +1,8 @@
 @echo off
+echo ERROR: This reset helper is disabled pending verification of database targets and consistent backups.
+echo No changes were made. Do not use an older copy or skip the backup.
+exit /b 1
+
 setlocal enabledelayedexpansion
 
 :: Drop and recreate Amplify SQLite and Grid PostgreSQL tables in the currently selected OpenShift project.

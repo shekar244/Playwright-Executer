@@ -1,18 +1,9 @@
 <#
 .SYNOPSIS
-    Drop and recreate Amplify SQLite and Grid PostgreSQL tables in the currently selected OpenShift project.
+    Disabled OpenShift database reset helper.
 
 .DESCRIPTION
-    Uses the active `oc` login and selected project (`oc project -q`), backs up both databases outside the
-    repository by default, pauses persistent runner Deployments, runs the SQL scripts located beside this
-    script (`grid-drop.sql`, `grid-create.sql`, `amplify-drop.sql`, `amplify-create.sql`), restarts the
-    deployments, restores runner replica counts, and prints the recreated tables.
-
-.EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\scripts\database\reset-openshift-db.ps1
-
-.EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\scripts\database\reset-openshift-db.ps1 -ClearArtifacts -ResetServerConfig
+    Disabled pending verification of database targets and consistent backups. No reset is performed.
 #>
 [CmdletBinding()]
 param(
@@ -24,6 +15,8 @@ param(
     [switch]$SkipAmplify,
     [switch]$SkipBackup
 )
+
+throw "This reset helper is disabled pending verification of database targets and consistent backups. No changes were made. Do not use an older copy or skip the backup."
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"

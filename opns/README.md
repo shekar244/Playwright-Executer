@@ -452,69 +452,14 @@ oc exec deployment/amplify-qea-grid -- \
 ### Recreate an incompatible database
 
 Normal upgrades do **not** drop tables. Amplify and the coordinator create missing tables and run idempotent
-column migrations. If an old Grid or Amplify schema is incompatible and keeping its rows is not required, use the
-operator scripts in `scripts/database/`. They are manual only; deployment never executes the `*-drop.sql` files.
+column migrations.
 
-> **Destructive.** The drop scripts remove only the named Amplify/Grid application tables and all rows in them.
-> Use the same OpenShift project as the deployments and back up first if any records are still needed.
+> **Do not run the reset helpers or use older copies.** They are disabled pending verification of database
+> targets, consistent backups, writer quiescence, and recovery. Their SQL drop scripts delete application data.
+> A live copy of the SQLite data directory is not necessarily a consistent database backup.
 
-Reset Amplify SQLite, then immediately restart the single-writer Amplify pod:
-
-```bash
-AMPLIFY_POD=$(oc get pod -l app=amplify-qea-grid -o name | head -n 1)
-oc exec -i "$AMPLIFY_POD" -- python -c \
-  'import sqlite3,sys; c=sqlite3.connect("/app/data/amplify_server.db"); c.executescript(sys.stdin.read()); c.commit()' \
-  < scripts/database/amplify-drop.sql
-oc exec -i "$AMPLIFY_POD" -- python -c \
-  'import sqlite3,sys; c=sqlite3.connect("/app/data/amplify_server.db"); c.executescript(sys.stdin.read()); c.commit()' \
-  < scripts/database/amplify-create.sql
-oc delete "$AMPLIFY_POD"
-```
-
-Reset the in-cluster Grid PostgreSQL tables (skip `oc apply grid-01-postgres.yaml` only when using a managed DB):
-
-```bash
-oc exec -i deployment/postgres-db -- sh -c \
-  'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-  < scripts/database/grid-drop.sql
-oc exec -i deployment/postgres-db -- sh -c \
-  'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-  < scripts/database/grid-create.sql
-oc rollout restart deployment/central-coordinator
-oc rollout status deployment/central-coordinator --timeout=180s
-```
-
-For a managed PostgreSQL instance, run the same two files with `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ...`.
-The coordinator's database user needs `CREATE`, `ALTER`, and `DROP` permissions for this recovery operation. After
-recreation, keep the matching Amplify/coordinator/runner image versions; the old runner cannot consume the newest
-Grid lease fields.
-
-From Windows Terminal with `oc` already authenticated and your target project selected (`oc project <ns>`),
-you can run the interactive helper script that backs up both databases, pauses runners, applies the drop/create SQL
-scripts, restarts deployments, and verifies the recreated tables:
-
-```cmd
-:: Command Prompt (no PowerShell script-signing policy required):
-scripts\database\reset-openshift-db.bat
-```
-
-```powershell
-# PowerShell:
-powershell -ExecutionPolicy Bypass -File .\scripts\database\reset-openshift-db.ps1
-```
-
-### Backup Data
-
-```bash
-oc rsync $(oc get pod -l app=amplify-qea-grid -o name):/app/data/ ./amplify-backup/
-```
-
-### Restore Data
-
-```bash
-oc rsync ./amplify-backup/ $(oc get pod -l app=amplify-qea-grid -o name):/app/data/
-oc rollout restart deployment/amplify-qea-grid
-```
+Before any reset, work with the database and OpenShift administrators to identify the actual databases,
+stop all writers, and verify recoverable backups. Deployment does not execute the `*-drop.sql` files.
 
 ### Update Secrets
 

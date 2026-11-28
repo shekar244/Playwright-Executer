@@ -47,3 +47,20 @@ def test_openshift_reuses_an_existing_grid_database_secret():
     assert "oc delete secret playwright-db-credentials" not in script
     assert "Reusing existing Grid database credentials" in script
     assert "DATABASE_URL=\"$(oc get secret playwright-db-credentials" in script
+
+
+def test_openshift_reset_helpers_are_disabled_before_they_can_run_oc():
+    batch = (SCRIPTS / "reset-openshift-db.bat").read_text()
+    powershell = (SCRIPTS / "reset-openshift-db.ps1").read_text()
+
+    assert re.match(
+        r"\A@echo off\necho ERROR:.*\necho .*\nexit /b [1-9]\d*\n",
+        batch,
+        re.IGNORECASE,
+    )
+    assert re.match(
+        r"\A<#.*?#>\s*\[CmdletBinding\(\)\]\s*param\([\s\S]*?\n\)\s*\n"
+        r'throw "This reset helper is disabled[^"]*"\s*\n',
+        powershell,
+        re.IGNORECASE | re.DOTALL,
+    )
