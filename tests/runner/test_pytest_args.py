@@ -102,3 +102,29 @@ def test_the_poll_loop_hands_the_leased_arguments_to_the_chunk(runner, coordinat
     runner.poll_and_execute()
 
     assert seen == [args, None]
+
+
+def test_admin_runner_overrides_replace_default_runner_flags_without_duplicates(runner, monkeypatch):
+    monkeypatch.setattr(runner, "allure_available", lambda: True)
+    monkeypatch.setattr(runner, "pytest_playwright_available", lambda: True)
+
+    args = runner.build_pytest_args(
+        ["t.py::a", "t.py::b"],
+        snapshot=True,
+        alluredir="/tmp/default-allure",
+        headed=True,
+        extra=["--numprocesses", "1", "--alluredir=/tmp/custom-allure", "--headed", "--output=/tmp/custom-out"],
+        output_dir="/tmp/default-out",
+    )
+
+    assert not any(a.startswith("-n=") for a in args)
+    assert args.count("--headed") == 1
+    assert "--alluredir=/tmp/default-allure" not in args and "--alluredir=/tmp/custom-allure" in args
+    assert "--output=/tmp/default-out" not in args and "--output=/tmp/custom-out" in args
+
+
+def test_disabling_xdist_via_admin_plugin_option_omits_default_parallel_flag(runner):
+    args = runner.build_pytest_args(["t.py::a", "t.py::b"], snapshot=True, extra=["-p", "no:xdist"])
+
+    assert not any(a.startswith("-n=") for a in args)
+    assert args[args.index("-p"):args.index("--")][-2:] == ["-p", "no:xdist"]

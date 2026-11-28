@@ -66,7 +66,8 @@ COPY src/runner/ /app/src/runner/
 COPY src/gridtest/ /app/src/gridtest/
 COPY pytest.ini .
 COPY tests/sample/ /app/tests/sample/
-ENV PYTHONPATH=/app/src
+ENV PYTHONPATH=/app/src \
+    PYTHONUNBUFFERED=1
 
 # Test code of the run being executed. /code is where the optional shared read-only volume (PVC
 # tests-store) is mounted: <repo>/<sha>/ snapshots. Without it the runner downloads the snapshot

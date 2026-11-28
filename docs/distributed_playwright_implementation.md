@@ -708,8 +708,12 @@ results and carry on.
 
 Cancellation requires both the coordinator's `cancel-running` capability and updated runner images for every deployed
 browser. Updating only Amplify or the coordinator does not change an already-running old container. Local runners
-started with `--rm` are removed when they exit; Kubernetes/OpenShift pods become completed and are removed according
-to their Job retention/TTL settings. No pod-delete permission or database migration is required.
+started with `--rm` are removed when they exit; Kubernetes/OpenShift Job pods become completed and are removed according
+to their Job retention/TTL settings. On clusters without KEDA, runners deployed as a `Deployment` should set
+`GRID_RUNNER_MODE=persistent` (and optional `GRID_POLL_INTERVAL_SECONDS`, default `5`): persistent runners sleep and
+keep polling on an empty queue (`404`) instead of exiting `0` (preventing `CrashLoopBackOff`), retry transient `5xx`
+coordinator responses, and stop cancelled pytest/browser process groups before returning to idle polling. No pod-delete
+permission or database migration is required.
 
 **Environment variables** (all optional; defaults shown)
 

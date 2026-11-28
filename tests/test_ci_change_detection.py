@@ -43,6 +43,11 @@ def test_manifest_only_changes_deploy_without_rebuilding_an_image():
     assert result["deploy"]["Coordinator"] is True
     assert not any(result["build"].values())
 
+    runner_manifest = state(["opns/grid-03-runner-deployment.yaml"])
+    assert runner_manifest["build"]["Runners"] is False
+    assert runner_manifest["deploy"]["Runners"] is True
+    assert not any(runner_manifest["build"].values())
+
 
 def test_infrastructure_changes_do_not_rebuild_application_images():
     result = state(["k8s/grid-postgres/postgres.yaml"])

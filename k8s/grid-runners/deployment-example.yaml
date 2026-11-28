@@ -1,0 +1,98 @@
+# Persistent runner Deployment for ONE browser, for Kubernetes clusters without KEDA.
+# Change BROWSER, metadata/selector labels, and the image together, then apply:
+#   kubectl apply -n <namespace> -f k8s/grid-runners/deployment-example.yaml
+# Uses GRID_RUNNER_MODE=persistent so pods stay Running and poll for work when the queue is empty
+# instead of exiting 0 (which would cause CrashLoopBackOff under a Deployment's restartPolicy: Always).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: playwright-chromium-runner
+  labels:
+    app: playwright-runner
+    browser: chromium
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: playwright-runner
+      browser: chromium
+  template:
+    metadata:
+      labels:
+        app: playwright-runner
+        browser: chromium
+    spec:
+      automountServiceAccountToken: false   # runners never call the Kubernetes API
+      terminationGracePeriodSeconds: 60   # on SIGTERM the runner requeues its chunk and reports exit
+      # imagePullSecrets:
+      # - name: artifactory-regcred       # docker-registry secret for artifactory.lipstack.orgnameus.com:443
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: runner
+        image: artifactory.lipstack.orgnameus.com:443/playwright-runner-chromium:latest
+        ports:
+        - name: vnc
+          containerPort: 5900
+          protocol: TCP
+        env:
+        - name: BROWSER
+          value: chromium
+        - name: COORDINATOR_URL
+          value: http://central-coordinator-svc:8000
+        - name: GRID_RUNNER_MODE
+          value: "persistent"
+        - name: GRID_POLL_INTERVAL_SECONDS
+          value: "5"
+        # Pods get the POD-ONLY token: create key pod-api-token in this Secret with the coordinator's POD_API_TOKEN
+        # value. Runners must NOT receive the full token: test code in the pod can read this environment, and the
+        # pod token only allows what a pod does (lease, submit, Allure upload, release, heartbeat, code download).
+        # Key api-token is the coordinator's FULL API_TOKEN (the Amplify token); it is deliberately not used here.
+        # optional: without the key GRID_API_TOKEN stays unset (a coordinator with auth on answers 401).
+        - name: GRID_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: playwright-db-credentials
+              key: pod-api-token
+              optional: true
+        # Optional: wall-clock limit of ONE chunk's pytest run, in seconds (default 1800). On expiry the
+        # whole pytest process group is killed and the chunk is reported as failed ("Chunk timed out").
+        # - name: GRID_CHUNK_TIMEOUT_SECONDS
+        #   value: "1800"
+        # Live view (Grid tab -> Live): the browser runs headed on a virtual display that x11vnc serves on port 5900,
+        # view-only, behind a random per-pod password that only Amplify can fetch (full token). Amplify must reach
+        # the pods on 5900 (mind NetworkPolicies). Headed browsers cost some CPU: "0" keeps the pods headless.
+        - name: GRID_LIVE_VIEW
+          value: "1"
+        resources:
+          requests:
+            cpu: 1500m
+            memory: 3Gi
+          limits:
+            cpu: 3000m
+            memory: 6Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: dshm
+          mountPath: /dev/shm        # 3 parallel browsers need more than the 64Mi default
+        # Optional: shared read-only tests-store with <repo>/<sha>/ snapshots written by Amplify.
+        # Without it pods download the snapshot from the coordinator. The claim must be ReadWriteMany.
+        # - name: tests-store
+        #   mountPath: /code
+        #   readOnly: true
+      volumes:
+      - name: dshm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 2Gi
+      # Optional: see the tests-store mount above (PVC tests-store, ReadWriteMany).
+      # - name: tests-store
+      #   persistentVolumeClaim:
+      #     claimName: tests-store
+      #     readOnly: true

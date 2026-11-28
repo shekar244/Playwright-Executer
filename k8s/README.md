@@ -139,7 +139,7 @@ kubectl apply -n amplify -k k8s/grid-runners
 
 Set `grid-coordinator-url` and `grid-api-token` in `amplify-secrets` so QEA can reach the Coordinator. The `GRID_COORDINATOR_URL` value is normally `http://central-coordinator-svc.amplify.svc.cluster.local:8000` when Grid and Amplify share a namespace.
 
-The Coordinator supports `dev, qa, perf, prod, qa3, qa4, int`. KEDA must be installed before applying `grid-runners`; without KEDA, use `k8s/grid-runners/job-example.yaml`.
+The Coordinator supports `dev, qa, perf, prod, qa3, qa4, int`. KEDA must be installed before applying `grid-runners`; without KEDA, use `k8s/grid-runners/job-example.yaml` for batch Jobs or `k8s/grid-runners/deployment-example.yaml` (`GRID_RUNNER_MODE=persistent`) for always-on Deployment pods.
 
 `k8s/deploy-grid.sh` is the image/build/deploy helper:
 
@@ -199,7 +199,7 @@ Files are named `<system>-<resource>`, as in `opns/`: `amplify-*` for Amplify QE
 | `grid-secrets.example.yaml` | Example of the Grid Secret `playwright-db-credentials` (database URL, API tokens) | create it before the coordinator; no kustomization references it |
 | `grid-postgres/` | Optional in-cluster PostgreSQL (StatefulSet + Service) for dev/test; skip it for a managed database | `kubectl apply -n <ns> -k k8s/grid-postgres` |
 | `grid-coordinator/` | Coordinator API and queue: ServiceAccount, Role, RoleBinding, data PVC, Deployment, Service | `kubectl apply -n <ns> -k k8s/grid-coordinator` |
-| `grid-runners/` | KEDA ScaledJobs, one per browser (needs KEDA); `job-example.yaml` is a manual Job for clusters without KEDA | `kubectl apply -n <ns> -k k8s/grid-runners`, or `kubectl create -n <ns> -f k8s/grid-runners/job-example.yaml` |
+| `grid-runners/` | KEDA ScaledJobs, one per browser (needs KEDA); `job-example.yaml` is a manual Job and `deployment-example.yaml` is a persistent Deployment (`GRID_RUNNER_MODE=persistent`) for clusters without KEDA | `kubectl apply -n <ns> -k k8s/grid-runners`, `kubectl create -n <ns> -f k8s/grid-runners/job-example.yaml`, or `kubectl apply -n <ns> -f k8s/grid-runners/deployment-example.yaml` |
 
 ## Differences from the OpenShift manifests
 

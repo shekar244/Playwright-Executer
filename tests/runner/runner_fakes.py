@@ -58,6 +58,8 @@ class FakeCoordinator:
         self.releases = []  # (chunk_id, runner_id, X-Lease-Token header or None) of the accepted releases
         self.submit_statuses = []  # answers for results submits, consumed in order, then 200
         self.submit_reply = {"detail": "scripted"}
+        self.lease_statuses = []  # optional scripted status codes for /api/runner/lease before normal leasing
+        self.view_statuses = []  # optional scripted status codes for /api/runners/{id}/view, then 200
         self.heartbeat_reply = {"status": "ok"}
         coordinator = self
 
@@ -142,6 +144,10 @@ class FakeCoordinator:
                     status = coordinator.playwright_statuses.pop(0) if coordinator.playwright_statuses else 200
                     return self._reply(status, {"status": "stored", "bytes": len(body)})
                 if method == "GET" and path == "/api/runner/lease":
+                    if coordinator.lease_statuses:
+                        status = coordinator.lease_statuses.pop(0)
+                        if status != 200:
+                            return self._reply(status, {"detail": f"scripted {status}"})
                     if coordinator.leases:
                         lease = dict(coordinator.leases.pop(0))
                         secret = coordinator.lease_tokens.get(lease["chunk_id"])
@@ -150,6 +156,9 @@ class FakeCoordinator:
                             coordinator.required.setdefault(lease["chunk_id"], secret)
                         return self._reply(200, lease)
                     return self._reply(404, {"detail": "empty"})
+                if method == "POST" and path.endswith("/view"):
+                    status = coordinator.view_statuses.pop(0) if coordinator.view_statuses else 200
+                    return self._reply(status, {"status": "ok" if status == 200 else "error"})
                 if method == "POST" and path == "/api/results/submit":
                     if coordinator.submit_statuses:
                         return self._reply(coordinator.submit_statuses.pop(0), coordinator.submit_reply)

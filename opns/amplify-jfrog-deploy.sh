@@ -30,6 +30,7 @@ JFROG_PASSWORD="${JFROG_PASSWORD:-}"
 OC_PROJECT="${OC_PROJECT:-amplify-qea-grid}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 RUNNER_BROWSERS="${RUNNER_BROWSERS:-chromium,firefox,webkit}"
+RUNNER_REPLICAS="${RUNNER_REPLICAS:-1}"
 DEPLOY_POSTGRES="${DEPLOY_POSTGRES:-1}"
 
 if [ -z "$JFROG_REGISTRY" ]; then
@@ -216,7 +217,13 @@ for browser in $(echo "${RUNNER_BROWSERS}" | tr ',' ' '); do
       -p IMAGE_TAG="${IMAGE_TAG}" \
       | oc apply -f -
   else
-    echo "KEDA is not installed; runner ${browser} is not autoscaled. Use grid-03 manually."
+    echo "KEDA is not installed; deploying persistent runner Deployment for ${browser} (replicas=${RUNNER_REPLICAS})."
+    oc process -f opns/grid-03-runner-deployment.yaml \
+      -p BROWSER="${browser}" \
+      -p REGISTRY="${JFROG_REGISTRY}/${JFROG_REPO}" \
+      -p IMAGE_TAG="${IMAGE_TAG}" \
+      -p REPLICAS="${RUNNER_REPLICAS}" \
+      | oc apply -f -
   fi
 done
 

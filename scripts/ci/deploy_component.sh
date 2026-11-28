@@ -14,6 +14,7 @@ REGISTRY="${JFROG_REGISTRY:?JFROG_REGISTRY is required}"
 REPOSITORY="${JFROG_REPO:?JFROG_REPO is required}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 RUNNER_BROWSERS="${RUNNER_BROWSERS:-chromium,firefox,webkit}"
+RUNNER_REPLICAS="${RUNNER_REPLICAS:-1}"
 REGISTRY_ROOT="${REGISTRY}/${REPOSITORY}"
 
 case "$COMPONENT" in
@@ -92,17 +93,25 @@ deploy_openshift() {
       ;;
     runners)
       command -v oc >/dev/null
-      if ! oc api-resources --api-group=keda.sh -o name 2>/dev/null | grep -q .; then
-        echo "KEDA is not installed; runner ScaledJobs cannot be deployed." >&2
-        exit 1
+      local browser has_keda=0
+      if oc api-resources --api-group=keda.sh -o name 2>/dev/null | grep -q .; then
+        has_keda=1
       fi
-      local browser
       validate_browsers
       for browser in $(printf '%s' "$RUNNER_BROWSERS" | tr ',' ' '); do
-        oc process -f "$ROOT/opns/grid-04-keda-scaledjob.yaml" \
-          -p BROWSER="$browser" -p REGISTRY="$REGISTRY_ROOT" -p IMAGE_TAG="$IMAGE_TAG" |
-          oc apply -f -
-        echo "Runner $browser -> $REGISTRY_ROOT/playwright-runner-$browser:$IMAGE_TAG"
+        if [ "$has_keda" = "1" ]; then
+          oc process -f "$ROOT/opns/grid-04-keda-scaledjob.yaml" \
+            -p BROWSER="$browser" -p REGISTRY="$REGISTRY_ROOT" -p IMAGE_TAG="$IMAGE_TAG" |
+            oc apply -f -
+          echo "Runner $browser (ScaledJob) -> $REGISTRY_ROOT/playwright-runner-$browser:$IMAGE_TAG"
+        else
+          oc process -f "$ROOT/opns/grid-03-runner-deployment.yaml" \
+            -p BROWSER="$browser" -p REGISTRY="$REGISTRY_ROOT" -p IMAGE_TAG="$IMAGE_TAG" \
+            -p REPLICAS="$RUNNER_REPLICAS" |
+            oc apply -f -
+          oc rollout status "deployment/playwright-${browser}-runner" --timeout=180s
+          echo "Runner $browser (persistent Deployment) -> $REGISTRY_ROOT/playwright-runner-$browser:$IMAGE_TAG"
+        fi
       done
       ;;
   esac

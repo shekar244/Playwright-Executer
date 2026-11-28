@@ -75,6 +75,7 @@ DEPLOY_PATHS = {
     ),
     "Runners": (
         "k8s/grid-runners/**",
+        "opns/grid-03-runner-deployment.yaml",
         "opns/grid-03-runner-job.yaml",
         "opns/grid-04-keda-scaledjob.yaml",
     ),

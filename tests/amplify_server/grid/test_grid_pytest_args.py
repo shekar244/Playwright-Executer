@@ -112,22 +112,18 @@ def test_runner_switch_options_are_configurable(data_dir, flag):
     assert grid_args.resolve(saved, {}) == [{"flag": flag, "style": "switch", "value": None}]
 
 
-def test_admin_catalog_adds_all_runner_options_hidden_without_changing_new_runs(data_dir):
-    definitions = grid_args.admin_definitions()
-    flags = {d["flag"] for d in definitions}
-
-    assert flags == {d["flag"] for d in grid_args.RUNNER_ARGUMENTS}
-    assert all(d.get("visible", True) is False for d in definitions)
-    assert grid_args.resolve(definitions, {}) == []
+def test_admin_catalog_starts_empty_without_preloaded_defaults(data_dir):
+    assert grid_args.admin_definitions() == []
     assert grid_args.load_definitions() == []
 
 
-def test_saving_admin_arguments_preserves_custom_rows_and_restores_missing_runner_rows(data_dir):
+def test_saving_admin_arguments_keeps_only_the_saved_rows_and_does_not_restore_removed_presets(data_dir):
     saved = grid_args.save_admin_definitions([MARKS, dict(ENV, visible=True)])
 
-    assert next(d for d in saved if d["flag"] == "-m") == MARKS
-    assert next(d for d in saved if d["flag"] == "--env").get("visible", True) is True
-    assert {d["flag"] for d in saved} == {d["flag"] for d in grid_args.RUNNER_ARGUMENTS} | {"-m", "--env"}
+    assert saved == [MARKS, ENV]
+    assert grid_args.admin_definitions() == [MARKS, ENV]
+    assert grid_args.save_admin_definitions([]) == []
+    assert grid_args.admin_definitions() == []
 
 
 # ── a user's pick ─────────────────────────────────────────────────────────────
@@ -210,11 +206,14 @@ def test_only_admins_can_change_the_arguments(admin, user):
     assert user.get("/api/admin/grid/pytest-args").status_code == 403
 
 
-def test_the_admin_panel_preloads_runner_options_as_hidden(admin, user):
-    arguments = admin.get("/api/admin/grid/pytest-args").get_json()["arguments"]
+def test_the_admin_panel_starts_empty_with_no_preloaded_arguments(admin, user):
+    resp = admin.get("/api/admin/grid/pytest-args").get_json()
 
-    assert {a["flag"] for a in arguments} == {d["flag"] for d in grid_args.RUNNER_ARGUMENTS}
-    assert all(a.get("visible", True) is False for a in arguments)
+    assert resp["arguments"] == []
+    assert resp["reserved"] == []
+    assert [item["flag"] for item in resp["runner_defaults"]] == [
+        "-v", "-n / --numprocesses", "-p", "-o", "--alluredir", "--headed", "--output",
+    ]
     assert user.get("/api/grid/pytest-args").get_json() == {"arguments": []}
 
 
@@ -222,12 +221,16 @@ def test_an_admin_saves_them_and_users_see_them(admin, user):
     resp = admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV, MARKS]})
 
     assert resp.status_code == 200
-    assert next(a for a in resp.get_json()["arguments"] if a["flag"] == "--env") == ENV
-    assert next(a for a in resp.get_json()["arguments"] if a["flag"] == "-m") == MARKS
+    assert resp.get_json()["arguments"] == [ENV, MARKS]
+    assert admin.get("/api/admin/grid/pytest-args").get_json()["arguments"] == [ENV, MARKS]
     assert resp.get_json()["reserved"] == []
     assert user.get("/api/grid/pytest-args").get_json() == {"arguments": [ENV, MARKS]}
     log = admin.get("/api/admin/activity").get_json()
     assert any(a["action"] == "admin_update_grid_pytest_args" and "--env, -m" in a["detail"] for a in log)
+
+    cleared = admin.post("/api/admin/grid/pytest-args", json={"arguments": []})
+    assert cleared.status_code == 200 and cleared.get_json()["arguments"] == []
+    assert admin.get("/api/admin/grid/pytest-args").get_json()["arguments"] == []
 
 
 def test_hidden_arguments_use_their_defaults_without_appearing_in_new_run(admin, user, coordinator):

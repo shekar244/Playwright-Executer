@@ -1,0 +1,115 @@
+# Persistent runner Deployment, one per browser, for OpenShift clusters without KEDA.
+# Render and apply with `oc process`:
+#   oc process -f opns/grid-03-runner-deployment.yaml \
+#     -p BROWSER=chromium -p REPLICAS=1 -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
+#     | oc apply -f -
+# Images are named <REGISTRY>/playwright-runner-<BROWSER>:<IMAGE_TAG>.
+# Uses GRID_RUNNER_MODE=persistent so pods stay Running and poll for work when the queue is empty
+# instead of exiting 0 (which would cause CrashLoopBackOff under a Deployment's restartPolicy: Always).
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: playwright-runner-deployment
+parameters:
+- name: REGISTRY
+  description: Image registry (and optional repo path) the runner images are pulled from
+  value: artifactory.lipstack.orgnameus.com:443
+- name: BROWSER
+  description: Browser this runner runs (edge, chrome, chromium, firefox, webkit)
+  value: chromium
+- name: IMAGE_TAG
+  value: latest
+- name: REPLICAS
+  description: Number of persistent runner pods for this browser
+  value: "1"
+- name: COORDINATOR_URL
+  value: "http://central-coordinator-svc:8000"
+- name: GRID_LIVE_VIEW
+  description: '"1" for headed browser + VNC live view on port 5900, "0" for headless'
+  value: "1"
+- name: GRID_POLL_INTERVAL_SECONDS
+  description: Seconds to wait between polls when the queue is empty
+  value: "5"
+objects:
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: playwright-${BROWSER}-runner
+    labels:
+      app: playwright-runner
+      browser: ${BROWSER}
+  spec:
+    replicas: ${{REPLICAS}}
+    selector:
+      matchLabels:
+        app: playwright-runner
+        browser: ${BROWSER}
+    template:
+      metadata:
+        labels:
+          app: playwright-runner
+          browser: ${BROWSER}
+      spec:
+        automountServiceAccountToken: false
+        terminationGracePeriodSeconds: 60
+        containers:
+        - name: ${BROWSER}-runner
+          image: ${REGISTRY}/playwright-runner-${BROWSER}:${IMAGE_TAG}
+          ports:
+          - name: vnc
+            containerPort: 5900
+            protocol: TCP
+          env:
+          - name: BROWSER
+            value: ${BROWSER}
+          - name: COORDINATOR_URL
+            value: ${COORDINATOR_URL}
+          - name: GRID_RUNNER_MODE
+            value: "persistent"
+          - name: GRID_POLL_INTERVAL_SECONDS
+            value: "${GRID_POLL_INTERVAL_SECONDS}"
+          # Pods get the POD-ONLY token: create key pod-api-token in this Secret with the coordinator's POD_API_TOKEN
+          # value. Runners must NOT receive the full token: test code in the pod can read this environment, and the
+          # pod token only allows what a pod does (lease, submit, Allure upload, release, heartbeat, code download).
+          # Key api-token is the coordinator's FULL API_TOKEN (the Amplify token); it is deliberately not used here.
+          # optional: without the key GRID_API_TOKEN stays unset (a coordinator with auth on answers 401).
+          - name: GRID_API_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: playwright-db-credentials
+                key: pod-api-token
+                optional: true
+          # Optional: wall-clock limit of ONE chunk's pytest run, in seconds (default 1800). On expiry the
+          # whole pytest process group is killed and the chunk is reported as failed ("Chunk timed out").
+          # - name: GRID_CHUNK_TIMEOUT_SECONDS
+          #   value: "1800"
+          # Live view (Grid tab -> Live): the browser runs headed on a virtual display that x11vnc serves on port 5900,
+          # view-only, behind a random per-pod password that only Amplify can fetch (full token). Amplify must reach
+          # the pods on 5900 (mind NetworkPolicies). Headed browsers cost some CPU: "0" keeps the pods headless.
+          - name: GRID_LIVE_VIEW
+            value: "${GRID_LIVE_VIEW}"
+          resources:
+            requests:
+              cpu: "1500m"
+              memory: "3Gi"
+            limits:
+              cpu: "3000m"
+              memory: "6Gi"
+          volumeMounts:
+          - mountPath: /dev/shm
+            name: dshm
+          # Optional: shared read-only tests-store with <repo>/<sha>/ snapshots written by Amplify.
+          # Without it pods download the snapshot from the coordinator. The claim must be ReadWriteMany.
+          # - name: tests-store
+          #   mountPath: /code
+          #   readOnly: true
+        volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+        # Optional: see the tests-store mount above (PVC tests-store, ReadWriteMany).
+        # - name: tests-store
+        #   persistentVolumeClaim:
+        #     claimName: tests-store
+        #     readOnly: true

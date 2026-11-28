@@ -235,8 +235,17 @@ def grid_pytest_args():
         ActivityLog.record(g.user.id, "admin_update_grid_pytest_args",
                            "Grid pytest arguments: " + (", ".join(d["flag"] for d in saved) or "none"),
                            request.remote_addr)
-        return jsonify({"ok": True, "arguments": saved, "reserved": sorted(grid_args.RESERVED)})
-    return jsonify({"arguments": grid_args.admin_definitions(), "reserved": sorted(grid_args.RESERVED)})
+        return jsonify({
+            "ok": True,
+            "arguments": saved,
+            "reserved": sorted(grid_args.RESERVED),
+            "runner_defaults": grid_args.RUNNER_RESERVED_DEFAULTS,
+        })
+    return jsonify({
+        "arguments": grid_args.admin_definitions(),
+        "reserved": sorted(grid_args.RESERVED),
+        "runner_defaults": grid_args.RUNNER_RESERVED_DEFAULTS,
+    })
 
 
 def _flags_endpoint(*, body_key, load, save, catalog, action):

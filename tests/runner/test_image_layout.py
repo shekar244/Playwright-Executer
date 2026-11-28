@@ -7,7 +7,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = ROOT / "Dockerfile.grid-runner"
 MANIFESTS = ["k8s/grid-runners/scaledjobs.yaml", "k8s/grid-runners/job-example.yaml",
-             "opns/grid-03-runner-job.yaml", "opns/grid-04-keda-scaledjob.yaml"]
+             "k8s/grid-runners/deployment-example.yaml",
+             "opns/grid-03-runner-job.yaml", "opns/grid-03-runner-deployment.yaml",
+             "opns/grid-04-keda-scaledjob.yaml"]
+DEPLOYMENT_MANIFESTS = ["k8s/grid-runners/deployment-example.yaml", "opns/grid-03-runner-deployment.yaml"]
 
 
 def _instructions(text: str) -> list[str]:
@@ -92,3 +95,15 @@ def test_the_dockerfile_points_to_the_pod_token_and_the_lease_secret():
     text = DOCKERFILE.read_text()
 
     assert "POD-ONLY token" in text and "POD_API_TOKEN" in text and "lease secret" in text
+
+
+@pytest.mark.parametrize("manifest", DEPLOYMENT_MANIFESTS)
+def test_persistent_runner_deployments_set_persistent_mode(manifest):
+    yaml = pytest.importorskip("yaml")
+    text = (ROOT / manifest).read_text()
+    docs = list(yaml.safe_load_all(text))
+
+    assert docs and all(doc is not None for doc in docs)
+    assert 'name: GRID_RUNNER_MODE' in text and 'value: "persistent"' in text
+    assert 'name: GRID_POLL_INTERVAL_SECONDS' in text
+    assert 'livenessProbe:' not in text and 'readinessProbe:' not in text

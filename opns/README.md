@@ -268,13 +268,22 @@ done
 
 Add `grid-coordinator-url` and `grid-api-token` to `amplify-secrets`, then restart Amplify so the deployment receives the values. The Coordinator supports `dev, qa, perf, prod, qa3, qa4, int`.
 
-Start runner pods manually:
+Start runner pods as a manual batch Job:
 
 ```bash
 oc process -f opns/grid-03-runner-job.yaml \
   -p BROWSER=chromium -p PARALLELISM=4 \
   -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
   | oc create -f -
+```
+
+For persistent runner pods on clusters **without KEDA** (`GRID_RUNNER_MODE=persistent` keeps pods `Running` and polling when the queue is empty instead of exiting `0` and hitting `CrashLoopBackOff`):
+
+```bash
+oc process -f opns/grid-03-runner-deployment.yaml \
+  -p BROWSER=chromium -p REPLICAS=1 \
+  -p REGISTRY="<registry>" -p IMAGE_TAG=latest \
+  | oc apply -f -
 ```
 
 For KEDA autoscaling:
@@ -400,6 +409,7 @@ Files are named `<system>-<resource>`: `amplify-*` for Amplify QEA and Jira Hub,
 | `grid-secrets.example.yaml` | Secret template | PostgreSQL and Grid API credentials; create it before applying Grid manifests |
 | `grid-01-postgres.yaml` | PVC + Deployment + Service | Optional in-cluster PostgreSQL storage and service |
 | `grid-02-coordinator.yaml` | ServiceAccount, Role, RoleBinding, PVC, Deployment, Service | Grid coordinator API and queue, its data volume, and read access to runner pods |
+| `grid-03-runner-deployment.yaml` | Template | Persistent runner Deployment per browser (`GRID_RUNNER_MODE=persistent`) for clusters without KEDA (`oc process … \| oc apply`) |
 | `grid-03-runner-job.yaml` | Template | Manual batch trigger: one runner Job per browser (`oc process … \| oc create`) |
 | `grid-04-keda-scaledjob.yaml` | Template | Optional KEDA ScaledJob per browser: one runner pod per pending chunk, scaling to 0 when idle |
 

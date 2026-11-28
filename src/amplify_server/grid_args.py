@@ -33,46 +33,70 @@ RESERVED = frozenset()
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _KEY = "grid_pytest_args"
 
-# The flags the runner used to own are shown to admins as hidden definitions. Blank/off defaults preserve the
-# runner's existing command exactly until an admin deliberately enables or selects an override.
-RUNNER_ARGUMENTS = [
-    {"flag": "-p", "label": "pytest plugin", "kind": "choice", "style": "separate",
-     "values": ["gridtest.results_plugin", "gridtest.allure_labels", "no:cacheprovider"],
-     "default": "", "required": False, "visible": False},
-    {"flag": "-n", "label": "pytest xdist processes", "kind": "choice", "style": "separate",
-     "values": ["auto", "1", "2", "3", "4", "8"], "default": "", "required": False, "visible": False},
-    {"flag": "--numprocesses", "label": "pytest xdist processes", "kind": "choice", "style": "separate",
-     "values": ["auto", "1", "2", "3", "4", "8"], "default": "", "required": False, "visible": False},
-    {"flag": "--maxprocesses", "label": "pytest xdist process cap", "kind": "choice", "style": "separate",
-     "values": ["1", "2", "3", "4", "8"], "default": "", "required": False, "visible": False},
-    {"flag": "--dist", "label": "pytest xdist distribution", "kind": "choice", "style": "separate",
-     "values": ["load", "loadscope", "loadfile", "loadgroup", "worksteal", "no"],
-     "default": "", "required": False, "visible": False},
-    {"flag": "--alluredir", "label": "Allure results directory", "kind": "choice", "style": "joined",
-     "values": ["allure/results"], "default": "", "required": False, "visible": False},
-    {"flag": "-o", "label": "pytest override", "kind": "choice", "style": "separate",
-     "values": ["cache_dir=.pytest_cache", "xfail_strict=True"],
-     "default": "", "required": False, "visible": False},
-    {"flag": "--override-ini", "label": "pytest override.ini", "kind": "choice", "style": "separate",
-     "values": ["addopts=", "xfail_strict=True"], "default": "", "required": False, "visible": False},
-    {"flag": "--headed", "label": "Headed browser", "kind": "switch", "style": "switch",
-     "default": False, "visible": False},
-    {"flag": "--basetemp", "label": "pytest base temporary directory", "kind": "choice", "style": "separate",
-     "values": [".pytest_tmp", "/tmp/pytest"], "default": "", "required": False, "visible": False},
-    {"flag": "--rootdir", "label": "pytest root directory", "kind": "choice", "style": "separate",
-     "values": [".", "tests"], "default": "", "required": False, "visible": False},
-    {"flag": "--confcutdir", "label": "pytest conftest cutoff directory", "kind": "choice", "style": "separate",
-     "values": [".", "tests"], "default": "", "required": False, "visible": False},
-    {"flag": "--pyargs", "label": "Python module arguments", "kind": "switch", "style": "switch",
-     "default": False, "visible": False},
-    {"flag": "-h", "label": "pytest short help", "kind": "switch", "style": "switch",
-     "default": False, "visible": False},
-    {"flag": "--help", "label": "pytest help", "kind": "switch", "style": "switch",
-     "default": False, "visible": False},
-    {"flag": "-V", "label": "pytest short version", "kind": "switch", "style": "switch",
-     "default": False, "visible": False},
-    {"flag": "--version", "label": "pytest version", "kind": "switch", "style": "switch",
-     "default": False, "visible": False},
+# Informational catalog of flags the Grid runner adds automatically (see src/runner/runner_client.py).
+# Displayed in the Admin Panel under the Reserved section; never auto-saved into grid_pytest_args.
+RUNNER_RESERVED_DEFAULTS = [
+    {
+        "flag": "-v",
+        "aliases": ["-v", "-q"],
+        "default_passed": "-v",
+        "description": "Verbose pytest output",
+        "override": {"label": "Verbosity", "flag": "-v", "kind": "switch", "style": "switch",
+                     "default": False, "visible": True},
+    },
+    {
+        "flag": "-n / --numprocesses",
+        "aliases": ["-n", "--numprocesses"],
+        "default_passed": "-n=<min(chunk_tests, 3)>",
+        "description": "Parallel execution via pytest-xdist (overriding replaces runner default)",
+        "override": {"label": "pytest xdist processes", "flag": "--numprocesses", "kind": "choice",
+                     "style": "separate", "values": ["1", "2", "3", "auto"], "default": "",
+                     "required": False, "visible": True},
+    },
+    {
+        "flag": "-p",
+        "aliases": ["-p"],
+        "default_passed": "-p gridtest.results_plugin -p gridtest.allure_labels",
+        "description": "Records per-test results and browser labels",
+        "override": {"label": "pytest plugin", "flag": "-p", "kind": "choice", "style": "separate",
+                     "values": ["no:xdist", "no:cacheprovider"], "default": "",
+                     "required": False, "visible": True},
+    },
+    {
+        "flag": "-o",
+        "aliases": ["-o"],
+        "default_passed": "-o cache_dir=<tmp>/cache",
+        "description": "Keeps .pytest_cache out of read-only directories",
+        "override": {"label": "pytest override", "flag": "-o", "kind": "choice", "style": "separate",
+                     "values": ["xfail_strict=True", "cache_dir=/tmp/.pytest_cache"], "default": "",
+                     "required": False, "visible": True},
+    },
+    {
+        "flag": "--alluredir",
+        "aliases": ["--alluredir"],
+        "default_passed": "--alluredir=<tmp>/grid-allure-...",
+        "description": "Collects Allure results for Dashboard reports (overriding disables auto-upload)",
+        "override": {"label": "Allure results directory", "flag": "--alluredir", "kind": "choice",
+                     "style": "joined", "values": ["allure/results"], "default": "",
+                     "required": False, "visible": True},
+    },
+    {
+        "flag": "--headed",
+        "aliases": ["--headed"],
+        "default_passed": "--headed (when GRID_LIVE_VIEW=1)",
+        "description": "Added automatically whenever live view is active on the pod",
+        "override": {"label": "Headed browser", "flag": "--headed", "kind": "switch", "style": "switch",
+                     "default": False, "visible": True},
+    },
+    {
+        "flag": "--output",
+        "aliases": ["--output"],
+        "default_passed": "--output=<tmp>/grid-playwright-...",
+        "description": "Collects Playwright traces and videos for Dashboard (overriding disables auto-upload)",
+        "override": {"label": "Playwright output directory", "flag": "--output", "kind": "choice",
+                     "style": "joined", "values": ["test-results"], "default": "",
+                     "required": False, "visible": True},
+    },
 ]
 
 
@@ -182,22 +206,28 @@ def validate_definitions(items) -> list[dict]:
     return out
 
 
-def load_definitions() -> list[dict]:
-    """What the admin saved; [] (no extra arguments) when nothing was saved."""
+def _saved_definitions() -> list[dict] | None:
+    """Validated saved list, or None when grid_pytest_args has never been saved (or is corrupt)."""
     saved = _load_server_file().get(_KEY)
     if not isinstance(saved, dict) or not isinstance(saved.get("arguments"), list):
-        return []
+        return None
     try:
         return validate_definitions(saved["arguments"])
     except ValueError:
-        return []                                    # a hand-edited file that breaks the rules passes nothing
+        return None                                  # a hand-edited file that breaks the rules passes nothing
+
+
+def load_definitions() -> list[dict]:
+    """What the admin saved; [] (no extra arguments) when nothing was saved."""
+    saved = _saved_definitions()
+    return [] if saved is None else saved
 
 
 def admin_definitions(items=None) -> list[dict]:
-    """Definitions for the Admin table: saved choices plus every runner-owned option, hidden by default."""
-    saved = load_definitions() if items is None else validate_definitions(items)
-    flags = {d["flag"] for d in saved}
-    return validate_definitions(saved + [d for d in RUNNER_ARGUMENTS if d["flag"] not in flags])
+    """Definitions for the Admin table: only what the admin saved (empty until configured)."""
+    if items is not None:
+        return validate_definitions(items)
+    return load_definitions()
 
 
 def save_definitions(items) -> list[dict]:
@@ -209,8 +239,8 @@ def save_definitions(items) -> list[dict]:
 
 
 def save_admin_definitions(items) -> list[dict]:
-    """Save the Admin table and restore any missing runner option rows as hidden presets."""
-    return save_definitions(admin_definitions(items))
+    """Save the Admin table exactly as submitted so removed rows stay removed."""
+    return save_definitions(items)
 
 
 # ── a run's choice (Grid tab) ─────────────────────────────────────────────────

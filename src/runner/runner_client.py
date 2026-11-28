@@ -2,6 +2,7 @@ import importlib.util
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -29,6 +30,7 @@ RUNNER_ID = os.getenv("RUNNER_ID") or socket.gethostname()
 BROWSER = os.getenv("BROWSER", "edge").lower()
 MAX_PARALLEL = 3
 HEARTBEAT_SECONDS = 5
+DEFAULT_POLL_INTERVAL_SECONDS = 5.0
 LOG_LIMIT = 20000  # keep stored pytest output bounded
 
 HEADERS = {"X-API-Token": os.environ["GRID_API_TOKEN"]} if os.getenv("GRID_API_TOKEN") else {}
@@ -45,6 +47,21 @@ ALLURE_UPLOAD_BACKOFF = (2, 5)  # seconds slept between the upload attempts
 PLAYWRIGHT_UPLOAD_BACKOFF = (2, 5)
 _ATTACHMENT_RE = re.compile(r"-attachment(\..*)?$")
 _live = None  # live_view.LiveView while this pod serves a live view (GRID_LIVE_VIEW=1), else None
+_live_registered = False
+
+
+def persistent_mode() -> bool:
+    """GRID_RUNNER_MODE=persistent: stay alive polling on empty queue (for Deployment pods without KEDA)."""
+    return (os.getenv("GRID_RUNNER_MODE") or "").strip().lower() == "persistent"
+
+
+def poll_interval_seconds() -> float:
+    """GRID_POLL_INTERVAL_SECONDS: wait between empty-queue polls in persistent mode (default 5)."""
+    try:
+        value = float(os.getenv("GRID_POLL_INTERVAL_SECONDS", ""))
+    except ValueError:
+        return DEFAULT_POLL_INTERVAL_SECONDS
+    return value if math.isfinite(value) and value > 0 else DEFAULT_POLL_INTERVAL_SECONDS
 
 
 def _code_root() -> str:
@@ -70,7 +87,7 @@ def _playwright_max_bytes() -> int:
 
 
 def _log(message: str) -> None:
-    print(f"[{RUNNER_ID}] {message}")
+    print(f"[{RUNNER_ID}] {message}", flush=True)
 
 
 def _tail(text: str) -> str:
@@ -219,24 +236,44 @@ def pytest_playwright_available() -> bool:
     return importlib.util.find_spec("pytest_playwright") is not None
 
 
+def _extra_flags(extra: list[str] | None) -> tuple[set[str], bool]:
+    """Option names supplied by the admin (split on '='), plus whether xdist was explicitly disabled."""
+    flags: set[str] = set()
+    xdist_disabled = False
+    words = extra or []
+    for index, word in enumerate(words):
+        if not word.startswith("-"):
+            continue
+        flag, _, value = word.partition("=")
+        flags.add(flag)
+        if flag == "-p":
+            plugin = value if "=" in word else (words[index + 1] if index + 1 < len(words) else "")
+            if plugin == "no:xdist":
+                xdist_disabled = True
+    return flags, xdist_disabled
+
+
 def build_pytest_args(tests: list[str], snapshot: bool = False, alluredir: str | None = None,
                       cache_dir: str | None = None, headed: bool = False,
                       extra: list[str] | None = None, output_dir: str | None = None) -> list[str]:
-    # Execute up to 3 tests concurrently in separate browser instances via pytest-xdist
-    runner_count = min(len(tests), MAX_PARALLEL)
-    args = [sys.executable, "-m", "pytest", "-v", f"-n={runner_count}"]
+    extra_flags, xdist_disabled = _extra_flags(extra)
+    args = [sys.executable, "-m", "pytest", "-v"]
+    # Execute up to 3 tests concurrently in separate browser instances via pytest-xdist unless the admin overrides it.
+    if not xdist_disabled and not ({"-n", "--numprocesses"} & extra_flags):
+        runner_count = min(len(tests), MAX_PARALLEL)
+        args.append(f"-n={runner_count}")
     if snapshot:
         # The repo needs no grid conftest: the plugins come from the framework on PYTHONPATH.
         args += ["-p", "gridtest.results_plugin", "-p", "gridtest.allure_labels"]
     if cache_dir:
         args += ["-o", f"cache_dir={cache_dir}"]  # .pytest_cache stays out of /app and the snapshot (read-only)
-    if snapshot and alluredir and allure_available():
+    if snapshot and alluredir and allure_available() and "--alluredir" not in extra_flags:
         args.append(f"--alluredir={alluredir}")
-    if headed and pytest_playwright_available():
+    if headed and pytest_playwright_available() and "--headed" not in extra_flags:
         args.append("--headed")  # pytest-playwright's page/browser fixtures; others read HEADLESS=false
     if extra:
         args += extra  # the run's admin-configured options (pytest_args.words: already checked)
-    if snapshot and output_dir and pytest_playwright_available():
+    if snapshot and output_dir and pytest_playwright_available() and "--output" not in extra_flags:
         # pytest-playwright writes trace.zip and video files below this isolated per-chunk folder.
         args.append(f"--output={output_dir}")
     # "--" keeps every test id a positional argument, never a pytest option.
@@ -581,22 +618,35 @@ def submit_results(chunk_id: str, results: list[dict], lease_token: str | None =
     raise RuntimeError(f"Could not submit results for {chunk_id}")
 
 
+def _register_live_view() -> None:
+    global _live_registered
+    if _live is not None and not _live_registered:
+        _live_registered = live_view.register(
+            _live, requests.post, f"{COORDINATOR_URL}/api/runners/{RUNNER_ID}/view", HEADERS, _log
+        )
+
+
 def start_live_view() -> None:
     """GRID_LIVE_VIEW=1: start the display + VNC server and register them. Failing only costs the live view."""
-    global _live
+    global _live, _live_registered
+    _live_registered = False
     if not live_view.enabled():
         return
     work = _work_dir()
     _live = live_view.start(_log, str(work) if work.is_dir() else None)
-    if _live is not None:
-        live_view.register(_live, requests.post, f"{COORDINATOR_URL}/api/runners/{RUNNER_ID}/view", HEADERS, _log)
+    _register_live_view()
 
 
 def poll_and_execute():
-    print(f"[{RUNNER_ID}] Runner initialized ({BROWSER}). Polling {COORDINATOR_URL}...")
+    persistent = persistent_mode()
+    poll_interval = poll_interval_seconds()
+    retry_delay = poll_interval if persistent else 3
+    mode_label = f"{BROWSER}, persistent, poll={poll_interval:g}s" if persistent else BROWSER
+    print(f"[{RUNNER_ID}] Runner initialized ({mode_label}). Polling {COORDINATOR_URL}...", flush=True)
     start_live_view()
     in_flight = {"chunk_id": None, "lease_token": None}  # the chunk held right now, and its lease secret
     current_cancel: tuple[str, threading.Event] | None = None
+    idle_logged = False
 
     def cancel_chunk(chunk_id: str) -> None:
         active = current_cancel
@@ -606,7 +656,7 @@ def poll_and_execute():
     def on_sigterm(signum, frame):
         # Kubernetes sends SIGTERM on eviction / scale-in / rollout. Unwinding via SystemExit
         # also kills the running pytest subprocess; the finally block requeues the chunk.
-        print(f"[{RUNNER_ID}] SIGTERM received; shutting down.")
+        print(f"[{RUNNER_ID}] SIGTERM received; shutting down.", flush=True)
         raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, on_sigterm)
@@ -623,10 +673,19 @@ def poll_and_execute():
                     timeout=10,
                 )
                 if resp.status_code == 404:
-                    print(f"[{RUNNER_ID}] Queue empty. Terminating runner pod cleanly.")
+                    if persistent:
+                        _register_live_view()
+                        if not idle_logged:
+                            print(f"[{RUNNER_ID}] Queue empty. Waiting for work (persistent mode)...", flush=True)
+                            idle_logged = True
+                        time.sleep(poll_interval)
+                        continue
+                    print(f"[{RUNNER_ID}] Queue empty. Terminating runner pod cleanly.", flush=True)
                     break
 
                 resp.raise_for_status()
+                idle_logged = False
+                _register_live_view()
                 data = resp.json()
                 chunk_id = data["chunk_id"]
                 tests = data["tests"]
@@ -636,7 +695,7 @@ def poll_and_execute():
                 token = leasing.accept(data.get("lease_token"), _log)  # None from an old coordinator
                 pytest_args = data.get("pytest_args") or None  # admin-configured options chosen for the run
 
-                print(f"[{RUNNER_ID}] Leased {chunk_id}{code}{data_note}: {tests}")
+                print(f"[{RUNNER_ID}] Leased {chunk_id}{code}{data_note}: {tests}", flush=True)
                 in_flight.update(chunk_id=chunk_id, lease_token=token)
                 cancelled = threading.Event()
                 current_cancel = (chunk_id, cancelled)
@@ -661,13 +720,29 @@ def poll_and_execute():
                         publish_playwright(chunk_id, playwright_dir, token)
 
             except chunk_runner.ChunkCancelled:
-                _log(f"Chunk {in_flight['chunk_id']} was cancelled; tests stopped. Terminating runner pod cleanly.")
+                cancelled_id = in_flight["chunk_id"]
+                if persistent:
+                    in_flight.update(chunk_id=None, lease_token=None)
+                    current_cancel = None
+                    idle_logged = False
+                    _log(f"Chunk {cancelled_id} was cancelled; tests stopped. Returning to idle polling.")
+                    continue
+                _log(f"Chunk {cancelled_id} was cancelled; tests stopped. Terminating runner pod cleanly.")
                 break
+            except requests.exceptions.HTTPError as e:
+                status = e.response.status_code if e.response is not None else None
+                if persistent and status is not None and status >= 500:
+                    print(f"[{RUNNER_ID}] Coordinator returned HTTP {status}. Retrying in {retry_delay:g}s...",
+                          flush=True)
+                    time.sleep(retry_delay)
+                    continue
+                print(f"[{RUNNER_ID}] Unexpected error: {e}", flush=True)
+                sys.exit(1)
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
-                print(f"[{RUNNER_ID}] Coordinator unreachable or slow. Retrying in 3s...")
-                time.sleep(3)
+                print(f"[{RUNNER_ID}] Coordinator unreachable or slow. Retrying in {retry_delay:g}s...", flush=True)
+                time.sleep(retry_delay)
             except Exception as e:
-                print(f"[{RUNNER_ID}] Unexpected error: {e}")
+                print(f"[{RUNNER_ID}] Unexpected error: {e}", flush=True)
                 sys.exit(1)
     finally:
         current_cancel = None

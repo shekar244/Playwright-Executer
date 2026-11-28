@@ -344,26 +344,48 @@
       Pod pytest arguments
       <span class="count-badge" id="gridArgsBadge">loading</span>
     </div>
-    <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
-      <div class="hint">The pytest options every Grid run passes to the runner pods, and the values users may pick for them
-        in the Grid tab's <strong>New run</strong> form. <em>Pick from values</em> becomes a dropdown (values separated by commas);
-        <em>On/off switch</em> passes the bare option when ticked. The options must exist in the test repo (its
-        <code>conftest.py</code> or a plugin) or pytest stops with "unrecognized arguments". Turn off <em>Show in New run</em>
-        to apply the saved default without exposing a selector. Runner options such as <code>-n</code>,
-        <code>-o</code>, <code>--alluredir</code> and <code>--headed</code> can be configured the same way.
-        Applies to every user.</div>
-      <div class="grid-scroll" style="overflow-x:auto;">
-        <table class="admin-table" id="gridArgsTable" style="width:100%;min-width:980px;">
-          <thead><tr><th>Label in Grid tab</th><th>pytest option</th><th>Value comes from</th><th>Format</th>
-            <th>Values (comma-separated)</th><th>Default</th><th>Required</th><th>Show in New run</th>
-            <th>Passed as</th><th></th></tr></thead>
-          <tbody id="gridArgsBody"></tbody>
-        </table>
+    <div style="padding:16px 18px;display:flex;flex-direction:column;gap:16px;">
+      <div id="gridReservedArgsSection" style="border:1px solid var(--border);border-radius:8px;overflow:hidden;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:var(--surface2, rgba(148,163,184,0.08));border-bottom:1px solid var(--border);">
+          <strong style="font-size:13px;">Reserved — runner-managed defaults</strong>
+          <span class="count-badge" id="gridReservedArgsBadge">7 defaults</span>
+        </div>
+        <div style="padding:10px 14px;display:flex;flex-direction:column;gap:10px;">
+          <div class="hint">Added automatically by the Grid runner for each chunk. These are <strong>not</strong> stored in your
+            project list unless you click <em>Override</em> to add an editable row below. Overriding <code>--alluredir</code>
+            or <code>--output</code> moves files out of the runner's upload directory and disables automatic Dashboard upload.</div>
+          <div class="grid-scroll" style="overflow-x:auto;">
+            <table class="admin-table" id="gridReservedArgsTable" style="width:100%;min-width:720px;">
+              <thead><tr><th>Option</th><th>Runner default</th><th>Purpose</th><th style="width:110px;">Action</th></tr></thead>
+              <tbody id="gridReservedArgsBody"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-        <button class="btn" type="button" onclick="addGridArg()">+ Add argument</button>
-        <button class="btn btn-accent" type="button" onclick="saveGridArgs()">Save pytest arguments</button>
-        <span id="gridArgsStatus" class="hint"></span>
+
+      <div id="gridCustomArgsSection" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <strong style="font-size:13px;">Project-specific &amp; custom pytest arguments</strong>
+          <span class="hint">Only rows here are saved and sent to runner pods when selected or defaulted.</span>
+        </div>
+        <div class="hint">The pytest options your project passes to runner pods, and the values users may pick for them
+          in the Grid tab's <strong>New run</strong> form. <em>Pick from values</em> becomes a dropdown (values separated by commas);
+          <em>On/off switch</em> passes the bare option when ticked. Options must exist in the test repo (its
+          <code>conftest.py</code> or an installed plugin) or pytest stops with "unrecognized arguments". Turn off
+          <em>Show in New run</em> to apply the saved default without exposing a selector. Applies to every user.</div>
+        <div class="grid-scroll" style="overflow-x:auto;">
+          <table class="admin-table" id="gridArgsTable" style="width:100%;min-width:980px;">
+            <thead><tr><th>Label in Grid tab</th><th>pytest option</th><th>Value comes from</th><th>Format</th>
+              <th>Values (comma-separated)</th><th>Default</th><th>Required</th><th>Show in New run</th>
+              <th>Passed as</th><th></th></tr></thead>
+            <tbody id="gridArgsBody"></tbody>
+          </table>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button class="btn" type="button" onclick="addGridArg()">+ Add argument</button>
+          <button class="btn btn-accent" type="button" onclick="saveGridArgs()">Save pytest arguments</button>
+          <span id="gridArgsStatus" class="hint"></span>
+        </div>
       </div>
     </div>
   </div>
@@ -874,6 +896,53 @@ function _gaPassedAs(a) {
   return a.style === 'joined' ? `${a.flag}=${value}` : `${a.flag} ${value}`;
 }
 
+let _gridReservedDefaults = [];
+
+function renderReservedGridArgs() {
+  const body = document.getElementById('gridReservedArgsBody');
+  if (!body) return;
+  body.replaceChildren();
+  const activeFlags = new Set(_gridArgs.map(a => (a.flag || '').trim()).filter(Boolean));
+  _gridReservedDefaults.forEach((item) => {
+    const aliases = Array.isArray(item.aliases) && item.aliases.length ? item.aliases : [item.flag];
+    const overridden = aliases.some(flag => activeFlags.has(flag));
+    const optCell = _gaEl('code', { textContent: item.flag || '' });
+    const defCell = _gaEl('code', { textContent: item.default_passed || '' });
+    const descCell = _gaEl('span', { className: 'hint', textContent: item.description || '' });
+    let actionCell;
+    if (overridden) {
+      actionCell = _gaEl('span', { className: 'count-badge', textContent: 'Overridden' });
+    } else {
+      actionCell = _gaEl('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        textContent: '+ Override',
+        title: `Add ${item.flag} to the editable table below`,
+        onclick: () => overrideReservedGridArg(item),
+      });
+    }
+    body.append(_gaEl('tr', {}, [optCell, defCell, descCell, actionCell].map(c => _gaEl('td', {}, [c]))));
+  });
+  const badge = document.getElementById('gridReservedArgsBadge');
+  if (badge) {
+    badge.textContent = `${_gridReservedDefaults.length} default${_gridReservedDefaults.length === 1 ? '' : 's'}`;
+  }
+}
+
+function overrideReservedGridArg(item) {
+  const tpl = item && item.override ? item.override : null;
+  if (!tpl) return;
+  const aliases = Array.isArray(item.aliases) && item.aliases.length ? item.aliases : [tpl.flag];
+  if (_gridArgs.some(a => aliases.includes((a.flag || '').trim()))) return;
+  _gridArgs.push({
+    ...tpl,
+    values: Array.isArray(tpl.values) ? [...tpl.values] : [],
+  });
+  renderGridArgs();
+  const tbl = document.getElementById('gridArgsTable');
+  if (tbl && tbl.scrollIntoView) tbl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 function renderGridArgs() {
   const body = document.getElementById('gridArgsBody');
   body.replaceChildren();
@@ -883,7 +952,7 @@ function renderGridArgs() {
     const label = _gaEl('input', { type: 'text', value: a.label || '', placeholder: 'Environment', maxLength: 60,
       oninput: (e) => { a.label = e.target.value; } });
     const flag = _gaEl('input', { type: 'text', value: a.flag || '', placeholder: '--env', maxLength: 66,
-      oninput: (e) => { a.flag = e.target.value.trim(); refresh(); } });
+      oninput: (e) => { a.flag = e.target.value.trim(); refresh(); renderReservedGridArgs(); } });
     const kind = _gaSelect(_GA_KINDS, a.kind, (e) => { a.kind = e.target.value; renderGridArgs(); });
     const style = _gaSelect(_GA_STYLES, a.style === 'joined' ? 'joined' : 'separate',
       (e) => { a.style = e.target.value; refresh(); }, a.kind === 'switch');
@@ -913,10 +982,11 @@ function renderGridArgs() {
   });
   if (!_gridArgs.length) {
     body.append(_gaEl('tr', {}, [_gaEl('td', { colSpan: 10, className: 'hint',
-      textContent: 'No extra arguments: runs pass only the tests.' })]));
+      textContent: 'No project-specific arguments configured: runs use only the runner defaults above.' })]));
   }
   const badge = document.getElementById('gridArgsBadge');
   badge.textContent = `${_gridArgs.length} argument${_gridArgs.length === 1 ? '' : 's'}`;
+  renderReservedGridArgs();
 }
 
 function addGridArg() {
@@ -926,6 +996,7 @@ function addGridArg() {
 
 async function loadGridArgs() {
   const d = await api('/api/admin/grid/pytest-args');
+  _gridReservedDefaults = Array.isArray(d.runner_defaults) ? d.runner_defaults : [];
   _gridArgs = (d.arguments || []).map(a => ({ ...a }));
   renderGridArgs();
 }
@@ -949,6 +1020,7 @@ async function saveGridArgs() {
     status.textContent = r.error || 'Save failed';
     return;
   }
+  if (Array.isArray(r.runner_defaults)) _gridReservedDefaults = r.runner_defaults;
   _gridArgs = r.arguments.map(a => ({ ...a }));
   renderGridArgs();
   status.style.color = 'var(--green)';
