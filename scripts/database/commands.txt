@@ -1,0 +1,2 @@
+commands
+python -c 'import os,sqlite3; from pathlib import Path; p=Path("/app/data/amplify_server.db") if os.getenv("CONTAINER") == "1" else Path.home()/".amplify-qea/amplify_server.db"; c=sqlite3.connect(p.as_uri()+"?mode=ro",uri=True); print("Database:",p); print("\n".join(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type=? ORDER BY name",("table",))))'
