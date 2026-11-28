@@ -1,7 +1,9 @@
 let _tdFiles = [];
 let _tdInitialized = false;
+let _tdSelectedSpace = 'repo';
 let _tdSelectedFolder = '.';
 let _tdExpandedFolders = new Set(['.']);
+let _tdRootLabel = 'Repository root';
 
 function _tdFormatBytes(size) {
   if (!size) return '0 B';
@@ -35,7 +37,9 @@ function _tdSetSelected(files) {
 
 async function _tdLoad() {
   const folder = _tdSelectedFolder || '.';
-  const response = await fetch(`/api/testdata/tree?folder=${encodeURIComponent(folder)}`);
+  const response = await fetch(
+    `/api/testdata/tree?space=${encodeURIComponent(_tdSelectedSpace)}&folder=${encodeURIComponent(folder)}`
+  );
   const data = await response.json().catch(() => ({ error: 'Could not load Test Data' }));
   if (!response.ok) {
     _tdSetStatus(data.error || 'Could not load Test Data', true);
@@ -43,9 +47,23 @@ async function _tdLoad() {
   }
 
   _tdSelectedFolder = data.folder || '.';
+  _tdRootLabel = data.label || 'Repository root';
   _tdRenderFolderTree(data.folders || []);
   const current = document.getElementById('tdCurrentFolder');
-  if (current) current.textContent = _tdSelectedFolder === '.' ? 'Repository root' : _tdSelectedFolder;
+  if (current) {
+    current.textContent = data.server_path || (_tdSelectedFolder === '.'
+      ? (data.label || 'Repository root')
+      : `${data.label || 'Test Data'} / ${_tdSelectedFolder}`);
+  }
+  const hint = document.getElementById('tdSpaceHint');
+  if (hint) {
+    hint.textContent = _tdSelectedSpace === 'grid'
+      ? `Grid runs snapshot this user folder automatically. Runner path: ${data.runner_path || '/tmp/grid_test_data'}`
+      : 'Repository uploads stay in this worktree; Grid uses only committed repository files.';
+  }
+  document.querySelectorAll('[data-space]').forEach(button => {
+    button.classList.toggle('active', button.dataset.space === _tdSelectedSpace);
+  });
 
   const rows = document.getElementById('tdFileRows');
   if (!rows) return;
@@ -58,7 +76,7 @@ async function _tdLoad() {
       <td><button type="button" class="btn btn-sm td-delete" data-name="${escHtml(file.name)}">Delete</button></td>
     </tr>
   `).join('') : '<tr><td colspan="4" class="hint">This folder has no files.</td></tr>';
-  _tdSetStatus(`${data.repo || 'Repository'}: ${files.length} file(s)`, false);
+  _tdSetStatus(`${data.server_path || data.repo || 'Test Data'}: ${files.length} file(s)`, false);
 }
 
 function _tdRenderFolderTree(folders) {
@@ -66,7 +84,7 @@ function _tdRenderFolderTree(folders) {
   if (!tree) return;
   tree.innerHTML = '';
 
-  const root = { path: '.', name: 'Repository root', children: [] };
+  const root = { path: '.', name: _tdRootLabel, children: [] };
   const nodes = new Map([[ '.', root ]]);
 
   (folders || [])
@@ -148,6 +166,7 @@ async function _tdUpload() {
   const form = new FormData();
   form.append('folder', folder);
   _tdFiles.forEach(file => form.append('files', file));
+  form.append('space', _tdSelectedSpace);
 
   const button = document.getElementById('tdUploadBtn');
   if (button) button.disabled = true;
@@ -171,7 +190,7 @@ async function _tdDelete(name) {
   const response = await fetch('/api/testdata/file', {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ folder, name }),
+    body: JSON.stringify({ space: _tdSelectedSpace, folder, name }),
   });
   const data = await response.json().catch(() => ({ error: 'Delete failed' }));
   if (!response.ok) {
@@ -191,6 +210,14 @@ function initTestData() {
   if (input) input.onchange = event => _tdSetSelected(event.target.files);
   if (upload) upload.onclick = _tdUpload;
   if (refresh) refresh.onclick = _tdLoad;
+  document.querySelectorAll('[data-space]').forEach(button => {
+    button.onclick = () => {
+      _tdSelectedSpace = button.dataset.space || 'repo';
+      _tdSelectedFolder = '.';
+      _tdExpandedFolders = new Set(['.']);
+      _tdLoad();
+    };
+  });
 
   if (drop) {
     drop.ondragover = event => {

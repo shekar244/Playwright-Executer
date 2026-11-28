@@ -37,6 +37,7 @@ def runner(coordinator, tmp_path, monkeypatch):
     monkeypatch.setattr(runner_client, "RUNNER_ID", "pod-test-1")
     monkeypatch.setattr(runner_client, "BROWSER", "chromium")
     monkeypatch.setattr(runner_client, "ALLURE_UPLOAD_BACKOFF", (0, 0))
+    monkeypatch.setattr(runner_client, "GRID_TEST_DATA_PATH", tmp_path / "grid_test_data")
     monkeypatch.setattr(runner_client, "_live", None)
     (tmp_path / "code-root").mkdir()
     return runner_client

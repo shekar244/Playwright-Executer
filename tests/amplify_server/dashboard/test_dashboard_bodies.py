@@ -15,7 +15,26 @@ def test_the_dashboard_starts_with_a_compact_expandable_pod_view():
     assert 'id="dashPodToggle" data-dash-pods-toggle' in body
     assert 'aria-expanded="false" aria-controls="dashPodView"' in body
     assert 'id="dashPodView" hidden' in body
+    assert 'aria-expanded="false" aria-controls="dashRunView"' in body
+    assert 'id="dashRunView" hidden' in body
+    assert 'id="dashTestReportSearch"' in body
+    assert 'id="dashTestReportBody"' in body
+    assert 'aria-expanded="false" aria-controls="dashTestReportView"' in body
+    assert 'id="dashTestReportView" hidden' in body
+    assert 'id="dfTestStatus"' in body
+    assert 'id="dfTestSearch"' in body
+    assert 'value="passed"' in body and 'value="failed"' in body and 'value="skipped"' in body
     assert "Clear local history" not in body
+
+
+def test_dashboard_filters_put_test_case_last_and_share_control_alignment():
+    body = (Path(__file__).resolve().parents[3] / "src/amplify_server/templates/partials/dashboard.html").read_text()
+
+    assert body.index('id="dfTime"') < body.index('id="dfTestSearch"')
+    assert "align-items:flex-start" in body
+    assert "height:36px; min-width:130px" in body
+    assert ".dc-actions .btn-sm { box-sizing:border-box; height:36px; }" in body
+    assert ".dc-field input[type=date], .dc-field input[type=search]" in body
 
 
 @pytest.fixture

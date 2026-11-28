@@ -2,17 +2,23 @@
 <div id="page-testdata" style="display:none;flex:1;min-height:0;">
   <aside class="td-left">
     <div class="td-tree-header">
-      <span class="td-tree-title">Repository folders</span>
+      <span class="td-tree-title">Test Data spaces</span>
       <button type="button" class="btn btn-sm" id="tdRefresh" title="Refresh folders">⟳</button>
+    </div>
+    <div class="td-space-switch" role="group" aria-label="Test Data space">
+      <button type="button" id="tdSpaceRepo" data-space="repo" class="active">Repository</button>
+      <button type="button" id="tdSpaceGrid" data-space="grid"
+              title="Runner path: /tmp/grid_test_data">Grid test data</button>
     </div>
     <div class="td-tree" id="tdFolderTree"></div>
   </aside>
 
   <main class="td-right">
     <div class="td-right-header">
-      <div>
+      <div class="td-location">
         <div class="section-title" style="margin:0;"><span class="stitle-icon">🧪</span>Test Data</div>
         <div class="td-current-folder" id="tdCurrentFolder">Repository root</div>
+        <div class="td-space-hint" id="tdSpaceHint"></div>
       </div>
       <div class="td-toolbar">
         <label class="btn td-upload-button" for="tdFiles">Choose local files</label>
@@ -50,6 +56,16 @@
     display:flex; align-items:center; justify-content:space-between; gap:8px;
   }
   .td-tree-title { font-size:12px; font-weight:700; }
+  .td-space-switch {
+    display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:8px; border-bottom:1px solid var(--border);
+  }
+  .td-space-switch button {
+    min-height:32px; border:1px solid var(--border); border-radius:7px; background:var(--surface2);
+    color:var(--text-muted); font:600 11px var(--font); cursor:pointer;
+  }
+  .td-space-switch button.active {
+    border-color:var(--accent-border); background:var(--accent-glow); color:var(--accent);
+  }
   .td-tree { flex:1; overflow-y:auto; padding:6px 4px; }
   .td-folder {
     display:flex; align-items:center; gap:7px; width:100%; border:none; border-radius:5px;
@@ -71,7 +87,12 @@
     padding:14px 16px; overflow:auto; background:var(--log-bg);
   }
   .td-right-header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-  .td-current-folder { margin-top:4px; color:var(--text-dim); font-size:11px; font-family:var(--mono); }
+  .td-location { min-width:0; flex:1; }
+  .td-current-folder {
+    margin-top:4px; color:var(--text-dim); font-size:11px; font-family:var(--mono);
+    line-height:1.4; overflow-wrap:anywhere;
+  }
+  .td-space-hint { margin-top:4px; color:var(--text-dim); font-size:11px; line-height:1.4; }
   .td-toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .td-upload-button { cursor:pointer; height:34px; display:flex; align-items:center; }
   .td-drop { border:1px dashed var(--border); border-radius:var(--radius); padding:18px; text-align:center; color:var(--text-dim); background:var(--surface2); }

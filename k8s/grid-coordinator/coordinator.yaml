@@ -1,5 +1,5 @@
 # Coordinator API + queue. Needs the "playwright-db-credentials" Secret (see ../grid-secrets.example.yaml).
-# Its own volume (/data) holds test-code snapshots, raw Allure results and cached Allure 3 reports;
+# Its own volume (/data) holds test-code/test-data snapshots, raw Allure results, cached reports and JSONL history;
 # only the coordinator uses it, so ReadWriteOnce is enough.
 # The ServiceAccount/Role let it list runner pods so the Amplify Grid tab can show real pod status;
 # without them the pod view falls back to runner heartbeats.
@@ -98,7 +98,7 @@ spec:
               name: playwright-db-credentials
               key: pod-api-token
               optional: true
-        # Code snapshots, raw Allure results and generated reports (all on the /data volume).
+        # Code/test-data snapshots, raw Allure results, generated reports and history (all on the /data volume).
         # Values shown are the defaults; every one is optional.
         - name: CODE_DIR
           value: "/data/code"

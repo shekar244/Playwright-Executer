@@ -94,6 +94,7 @@ def summarize_runs(db: Session, runs: List[TestRunRecord]) -> List[Dict[str, Any
         out.append(
             {
                 "run_id": run.run_id,
+                "environment": run.environment,
                 "browsers": run.browsers,
                 "tests": run.tests,
                 "total_tests": len(run.tests) * len(run.browsers),
@@ -101,6 +102,7 @@ def summarize_runs(db: Session, runs: List[TestRunRecord]) -> List[Dict[str, Any
                 "requested_by": run.requested_by,
                 "repo": run.repo,
                 "sha": run.sha,
+                "has_test_data": bool(run.test_data_ref),
                 "pytest_args": run.pytest_args or [],
                 "created_at": _iso(run.created_at),
                 "status": status,

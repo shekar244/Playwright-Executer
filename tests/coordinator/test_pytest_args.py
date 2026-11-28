@@ -100,11 +100,18 @@ def create(grid, args=ARGS):
 def test_a_run_keeps_its_arguments_and_shows_them(grid, monkeypatch):
     status, created = create(grid)
 
-    assert status == 200 and created["pytest_args"] == ARGS
+    assert status == 200 and created["pytest_args"] == ARGS and created["environment"] == "qa3"
     _, run = call(grid.app, "GET", f"/api/runs/{created['run_id']}", token=FULL_TOKEN)
-    assert run["pytest_args"] == ARGS
+    assert run["pytest_args"] == ARGS and run["environment"] == "qa3"
     _, runs = call(grid.app, "GET", "/api/runs", token=FULL_TOKEN)
-    assert runs["runs"][0]["pytest_args"] == ARGS
+    assert runs["runs"][0]["pytest_args"] == ARGS and runs["runs"][0]["environment"] == "qa3"
+
+
+@pytest.mark.parametrize("flag", ["--env", "--environment", "--target-env", "--test-env"])
+def test_an_environment_argument_is_copied_to_new_run_metadata(grid, flag):
+    status, created = create(grid, [{"flag": flag, "value": "int"}])
+
+    assert status == 200 and created["environment"] == "int"
 
 
 def test_every_chunk_carries_the_runs_arguments(grid):
@@ -132,7 +139,7 @@ def test_a_run_without_arguments_answers_an_empty_list(grid):
 def test_the_lease_hands_the_runner_the_arguments(coordinator):
     from types import SimpleNamespace
     row = SimpleNamespace(chunk_id="c1", tests=["t.py"], run_id="r", environment="qa", browser="chromium", repo=None,
-                          sha=None, lease_token=None, pytest_args=ARGS)
+                          sha=None, test_data_ref=None, lease_token=None, pytest_args=ARGS)
 
     class Db:
         def commit(self):

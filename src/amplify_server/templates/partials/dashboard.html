@@ -30,6 +30,13 @@
           <select id="dfBrowser" onchange="dashFilterChanged()"></select></div>
         <div class="dc-field"><label for="dfPod">Pod</label>
           <select id="dfPod" onchange="dashFilterChanged()"></select></div>
+        <div class="dc-field"><label for="dfTestStatus">Test status</label>
+          <select id="dfTestStatus" onchange="dashFilterChanged()">
+            <option value="">All statuses</option>
+            <option value="passed">Passed</option>
+            <option value="failed">Failed / broken</option>
+            <option value="skipped">Skipped</option>
+          </select></div>
         <div class="dc-field"><label for="dfTime">Time frame</label>
           <select id="dfTime" onchange="dashFilterChanged()">
             <option value="1">Last 24 hours</option>
@@ -46,6 +53,9 @@
             <input type="date" id="dfTo" onchange="dashFilterChanged()" aria-label="To date">
           </div>
         </div>
+        <div class="dc-field dc-field-wide"><label for="dfTestSearch">Test case</label>
+          <input type="search" id="dfTestSearch" placeholder="Search test name…" autocomplete="off"
+                 oninput="dashTestFilterChanged()"></div>
         <div class="dc-actions">
           <button class="btn btn-sm" onclick="dashResetFilters()">Reset</button>
           <button class="btn btn-sm" onclick="loadDashboard()">⟳ Refresh</button>
@@ -97,8 +107,10 @@
         <h3>Runs</h3>
         <span class="dc-dim" id="dashRunCount"></span>
         <span class="dc-dim" style="margin-left:auto;">Click a run for pods, logs and reports</span>
+        <button type="button" class="btn btn-sm" id="dashRunToggle" data-dash-runs-toggle
+                aria-expanded="false" aria-controls="dashRunView">▶ Expand</button>
       </div>
-      <div style="overflow-x:auto;max-height:420px;overflow-y:auto;">
+      <div id="dashRunView" hidden style="overflow-x:auto;max-height:420px;overflow-y:auto;">
         <table class="history-tbl" id="dashRunTable">
           <thead style="position:sticky;top:0;z-index:2;"><tr>
             <th>Started</th><th>Source</th><th>Environment</th><th>Browsers</th><th>Status</th>
@@ -107,6 +119,40 @@
           </tr></thead>
           <tbody id="dashRunBody"></tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- ── Reports grouped by test case ────────────────────────────────────── -->
+    <div class="dash-table-wrap">
+      <div class="dash-table-header">
+        <h3>Test reports</h3>
+        <span class="dc-dim" id="dashTestReportCount"></span>
+        <span class="dc-dim" style="margin-left:auto;">Grouped across the filtered runs</span>
+        <button type="button" class="btn btn-sm" id="dashTestReportToggle" data-dash-test-reports-toggle
+                aria-expanded="false" aria-controls="dashTestReportView">▶ Expand</button>
+      </div>
+      <div id="dashTestReportView" hidden>
+        <div class="dc-test-report-tools">
+          <input type="search" id="dashTestReportSearch" placeholder="Search by test name…" autocomplete="off"
+                 aria-label="Search test reports">
+          <select id="dashTestReportStatus" aria-label="Filter test report outcome">
+            <option value="">All outcomes</option>
+            <option value="passed">Passed</option>
+            <option value="failed">Failed</option>
+            <option value="broken">Broken</option>
+            <option value="skipped">Skipped</option>
+            <option value="unknown">Unknown / pending</option>
+          </select>
+        </div>
+        <div style="overflow-x:auto;max-height:460px;overflow-y:auto;">
+          <table class="history-tbl" id="dashTestReportTable">
+            <thead style="position:sticky;top:0;z-index:2;"><tr>
+              <th>Test</th><th>Latest result</th><th>Browser(s)</th><th>Runs</th><th>Executions</th>
+              <th>Passed</th><th>Failed</th><th>Pass rate</th><th>Latest run</th><th>Reports</th>
+            </tr></thead>
+            <tbody id="dashTestReportBody"></tbody>
+          </table>
+        </div>
       </div>
     </div>
 
@@ -160,9 +206,12 @@
       <div style="min-width:0;"><div id="dashReportTitle" class="dc-panel-title">Report</div></div>
       <div style="display:flex;gap:8px;align-items:center;">
         <a class="btn btn-sm" id="dashReportNewTab" href="#" target="_blank" rel="noopener" style="text-decoration:none;">Open in new tab ↗</a>
+        <button class="btn btn-sm" type="button" id="dashReportCopyLink">Copy share link</button>
+        <a class="btn btn-sm" id="dashReportDownload" href="#" style="text-decoration:none;">Download ZIP</a>
         <button class="btn btn-sm" id="dashReportClose" onclick="dashCloseReport()">Close ✕</button>
       </div>
     </div>
+    <div class="dc-note" id="dashReportShareNote">Anyone with the share link can view this report until it expires.</div>
     <iframe id="dashReportFrame" title="HTML report" class="dc-frame" src="about:blank"></iframe>
   </div>
 </div>
@@ -171,13 +220,32 @@
 /* ── Consolidated dashboard ── */
 .dc-dim { font-size:11px; color:var(--text-dim); }
 .dc-filters { gap:10px; }
-.dc-filter-row { display:flex; flex-wrap:wrap; gap:12px 14px; align-items:flex-end; }
+.dc-filter-row { display:flex; flex-wrap:wrap; gap:12px 14px; align-items:flex-start; }
 .dc-field { display:flex; flex-direction:column; gap:4px; min-width:130px; }
-.dc-field label { font-size:10px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:var(--text-dim); }
-.dc-field select, .dc-field input[type=date] { font-size:12px; min-width:130px; }
-.dc-actions { display:flex; gap:8px; margin-left:auto; flex-wrap:wrap; }
-.dc-seg { display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface2); }
-.dc-seg button { border:0; background:transparent; color:var(--text-muted); font:inherit; font-size:12px; padding:6px 12px; cursor:pointer; }
+.dc-field label { min-height:12px; font-size:10px; line-height:12px; font-weight:700; letter-spacing:0.06em;
+  text-transform:uppercase; color:var(--text-dim); }
+.dc-field select, .dc-field input[type=date], .dc-field input[type=search] {
+  box-sizing:border-box; height:36px; min-width:130px; font-size:12px;
+}
+.dc-field input[type=date], .dc-field input[type=search] {
+  width:100%; padding:8px 12px; color:var(--text); background:var(--input-bg);
+  border:1px solid var(--input-border); border-radius:8px; outline:none;
+  transition:border-color var(--tr), box-shadow var(--tr);
+}
+.dc-field input[type=date]:focus, .dc-field input[type=search]:focus {
+  border-color:var(--border-focus); box-shadow:0 0 0 4px var(--accent-glow);
+}
+.dc-field input[type=date]:hover:not(:focus), .dc-field input[type=search]:hover:not(:focus) {
+  border-color:var(--border-hover);
+}
+.dc-field-wide { min-width:210px; }
+.dc-field-wide input[type=search] { min-width:210px; width:100%; }
+.dc-actions { display:flex; gap:8px; margin:16px 0 0 auto; flex-wrap:wrap; }
+.dc-actions .btn-sm { box-sizing:border-box; height:36px; }
+.dc-seg { display:inline-flex; height:36px; box-sizing:border-box; border:1px solid var(--border);
+  border-radius:8px; overflow:hidden; background:var(--surface2); }
+.dc-seg button { border:0; background:transparent; color:var(--text-muted); font:inherit; font-size:12px;
+  padding:0 12px; cursor:pointer; }
 .dc-seg button + button { border-left:1px solid var(--border); }
 .dc-seg button.active { background:var(--accent); color:var(--on-accent); font-weight:600; }
 .dc-chips { display:flex; flex-wrap:wrap; gap:6px; }
@@ -240,12 +308,21 @@
   color:var(--text); background:var(--surface2); white-space:pre-wrap; word-break:break-word; }
 .dc-log-tests { padding:12px 16px; overflow:auto; max-height:70vh; }
 .dc-frame { flex:1; width:100%; border:0; background:#fff; }
+.dc-test-report-tools { display:flex; gap:8px; padding:9px 12px; border-bottom:1px solid var(--border);
+  background:var(--surface2); }
+.dc-test-report-tools input { flex:1; min-width:220px; }
+.dc-test-report-name { max-width:420px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dc-test-report-links { display:flex; flex-wrap:wrap; gap:5px; }
+.dc-test-report-link { padding:2px 7px; border-radius:999px; border:1px solid var(--accent-border);
+  background:var(--accent-glow); color:var(--accent); font-size:10.5px; cursor:pointer; }
+.dc-test-report-link:hover { filter:brightness(1.08); }
+.dc-test-report-link .dc-dim { font-size:9.5px; }
 
 @media (max-width: 1100px) { .dc-charts { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 640px) {
   .dc-charts { grid-template-columns:minmax(0, 1fr); }
-  .dc-actions { margin-left:0; }
-  .dc-field, .dc-field select { width:100%; }
+  .dc-actions { margin:0; }
+  .dc-field, .dc-field select, .dc-field input[type=search] { width:100%; }
   .dc-overlay { padding:8px; }
   #dashRunTable { min-width:760px; } #dashPodTable { min-width:640px; }
 }

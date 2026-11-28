@@ -32,6 +32,7 @@ from amplify_server.routes.admin_bootstrap import bp as bootstrap_bp
 from amplify_server.routes.repo        import bp as repo_bp
 from amplify_server.routes.grid        import bp as grid_bp
 from amplify_server.routes.grid_live   import bp as grid_live_bp
+from amplify_server.routes.scheduler  import bp as scheduler_bp
 from amplify_server.routes.testdata    import bp as testdata_bp
 from amplify_server.auth_utils import verify_jwt
 from amplify_server.models.db import init_db
@@ -54,12 +55,19 @@ app.register_blueprint(bootstrap_bp)
 app.register_blueprint(repo_bp)
 app.register_blueprint(grid_bp)
 app.register_blueprint(grid_live_bp)
+app.register_blueprint(scheduler_bp)
 app.register_blueprint(testdata_bp)
+
+from amplify_server.scheduler import start_scheduler
+start_scheduler()
 
 @app.before_request
 def before_request():
     """Check authentication for protected routes."""
     public_routes = {"/login", "/register", "/api/auth/register", "/api/auth/login", "/api/admin/bootstrap"}
+    public_report = request.path.startswith("/shared-report/")
+    if public_report:
+        return
     if request.path not in public_routes and not request.path.startswith("/static"):
         token = request.cookies.get("access_token")
         if token:

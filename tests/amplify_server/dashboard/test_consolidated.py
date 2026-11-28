@@ -32,7 +32,8 @@ def grid(run_id, env="qa", ago=HOUR, chunks=(), by="alice"):
 
 
 def listed(detail):
-    return {k: detail[k] for k in ("run_id", "environment", "created_at", "browsers")}
+    return {k: detail[k] for k in ("run_id", "environment", "created_at", "browsers")
+            } | {"pytest_args": detail.get("pytest_args", [])}
 
 
 def local(ts_ago, status="passed", passed=2, failed=0, browser="chromium", repo="shop", report="/r/index.html",
@@ -66,7 +67,17 @@ def overview(grid_runs=(), local_records=(), **filters):
 
 def test_defaults_are_unfiltered():
     f = c.parse_filters({}, NOW)
-    assert (f.source, f.environment, f.browser, f.pod, f.start_ms, f.end_ms) == ("all", "", "", "", None, None)
+    assert (f.source, f.environment, f.browser, f.pod, f.test_status, f.test_search, f.start_ms, f.end_ms) == (
+        "all", "", "", "", "", "", None, None
+    )
+
+
+def test_test_status_and_search_are_validated_and_preserved():
+    f = c.parse_filters({"status": "failed", "test": "  login flow  "}, NOW)
+    assert f.test_status == "failed" and f.test_search == "login flow"
+    assert f.echo()["test_status"] == "failed" and f.echo()["test_search"] == "login flow"
+    with pytest.raises(ValueError, match="status must be"):
+        c.parse_filters({"status": "flaky"}, NOW)
 
 
 def test_days_means_the_last_n_days_from_now():
@@ -115,6 +126,8 @@ def test_a_queued_chunk_has_no_outcomes_yet_and_counts_as_zero():
     ch = run["chunks"][0]
     assert (ch["passed"], ch["failed"], ch["pod"], ch["has_log"]) == (0, 0, "", False)
     assert [t["outcome"] for t in ch["tests"]] == [None, None]
+    filtered = c.filter_runs([run], c.Filters(test_search="a"))
+    assert filtered[0]["chunks"][0]["broken"] == 0 and filtered[0]["chunks"][0]["failed"] == 0
 
 
 def test_a_local_record_is_one_chunk_without_a_pod():
@@ -239,11 +252,54 @@ def test_browser_filter_recomputes_totals_from_that_browsers_chunks_only():
     assert out["runs"][0]["browsers"] == ["firefox"] and out["runs"][0]["pods"] == ["p2"]
 
 
+def test_test_name_and_status_filters_recompute_runs_kpis_and_report_index():
+    run = grid("g1", chunks=[
+        chunk("edge", "p1", passed=1, failed=1, skipped=1,
+              tests=["tests/login.py::test_login", "tests/login.py::test_retries", "tests/api.py::test_skip"]),
+    ])
+    run["chunk_details"][0]["results"][0]["test_results"] = [
+        {"nodeid": "tests/login.py::test_login", "outcome": "passed", "duration": 1},
+        {"nodeid": "tests/login.py::test_retries", "outcome": "failed", "duration": 2},
+        {"nodeid": "tests/api.py::test_skip", "outcome": "skipped", "duration": 0.5},
+    ]
+
+    out = overview([run], test_search="login", test_status="failed")
+
+    assert out["kpis"]["runs"] == 1 and out["kpis"]["total"] == 1 and out["kpis"]["failed"] == 1
+    assert out["runs"][0]["totals"]["failed"] == 1
+    assert len(out["test_reports"]) == 1
+    assert out["test_reports"][0]["name"] == "tests/login.py::test_retries"
+
+
 def test_facets_do_not_collapse_when_a_filter_is_chosen():
     runs = [grid("g1", env="qa", chunks=[chunk("edge", "p1")]), grid("g2", env="prod", chunks=[chunk("firefox", "p2")])]
     out = overview(runs, [local(HOUR, browser="webkit")], environment="qa", browser="edge")
     assert out["facets"]["environments"] == ["local", "prod", "qa"]
     assert out["facets"]["browsers"] == ["edge", "firefox", "webkit"]
+
+
+def test_environment_facet_uses_new_run_environment_metadata_only():
+    runs = []
+    for run_id, env in (("qa", "qa3"), ("prod", "prod")):
+        detail = grid(run_id, env=env, chunks=[chunk("edge", run_id)])
+        detail["pytest_args"] = [{"flag": "--env", "style": "separate", "value": env}]
+        runs.append(detail)
+
+    out = overview(runs, environment="qa3")
+
+    assert out["facets"]["environments"] == ["prod", "qa3"]
+    assert [row["id"] for row in out["runs"]] == ["qa"]
+    assert out["runs"][0]["environment"] == "qa3"
+
+
+def test_old_runs_with_only_pytest_args_are_not_backfilled():
+    detail = grid("old", env="", chunks=[chunk("edge", "p")])
+    detail["pytest_args"] = [{"flag": "--env", "style": "separate", "value": "qa3"}]
+
+    out = overview([detail])
+
+    assert out["facets"]["environments"] == []
+    assert out["runs"][0]["environment"] == ""
 
 
 def test_the_pod_table_lists_every_pod_in_view_even_after_picking_one():
@@ -431,6 +487,26 @@ def test_chunk_states_for_grid_chunks():
     assert states == {"edge": "passed", "firefox": "failed", "webkit": "pending", "chrome": "running"}
 
 
+def test_run_detail_keeps_only_matching_tests_for_search_and_status():
+    detail = grid("g", chunks=[chunk(
+        "edge", "p", passed=1, failed=1,
+        tests=["tests/login.py::test_pass", "tests/login.py::test_fail"],
+    )])
+    detail["chunk_details"][0]["results"][0]["test_results"] = [
+        {"nodeid": "tests/login.py::test_pass", "outcome": "passed", "duration": 1},
+        {"nodeid": "tests/login.py::test_fail", "outcome": "failed", "duration": 2},
+    ]
+    run = c.normalize_grid_run(detail)
+    detail = c.build_run_detail(run, c.Filters(
+        test_status="passed", test_search="test_pass",
+    ))
+    tests = detail["chunks"][0]["tests"]
+    assert [test["name"] for test in tests] == ["tests/login.py::test_pass"]
+    assert detail["run"]["totals"] == {
+        "passed": 1, "failed": 0, "broken": 0, "skipped": 0, "total": 1,
+    }
+
+
 # ── Grid runs carry their repo, commit and report availability ────────────────
 
 def test_a_grid_run_reads_repo_sha_and_has_allure_from_the_coordinator_payload():
@@ -458,3 +534,32 @@ def test_a_grid_run_without_repo_or_allure_data_has_neither(extra):
 def test_local_runs_have_no_sha():
     summary = c.summarize_run(c.normalize_local_record(local(HOUR)))
     assert summary["repo"] == "shop" and summary["sha"] == "" and summary["has_report"] is True
+
+
+def test_test_report_rows_group_same_test_across_runs_and_browsers():
+    first = c.normalize_grid_run(grid("r1", chunks=[
+        chunk("edge", "p1", passed=1),
+        chunk("firefox", "p2", passed=0, failed=1),
+    ]))
+    second = c.normalize_local_record({
+        **local(HOUR), "tests": [{
+            "fullName": "tests/t.py::t0",
+            "status": "passed", "duration_s": 1.2, "uid": "uid-1", "report_path": "/tmp/report.html",
+        }],
+    })
+    rows = c.test_report_rows([first, second])
+    edge = next(row for row in rows if row["name"] == "tests/t.py::t0")
+
+    assert edge["executions"] == 3 and edge["runs"] == 2
+    assert edge["passed"] == 2 and edge["failed"] == 1
+    assert edge["browsers"] == ["chromium", "edge", "firefox"]
+    assert edge["last_run_id"].startswith("local-") and edge["has_report"] is True
+    assert len(edge["run_reports"]) == 1
+
+
+def test_overview_includes_the_searchable_test_report_index():
+    detail = grid("r1", chunks=[chunk("edge", "p1"), chunk("firefox", "p2", passed=0, failed=1)])
+    out = overview([detail], [])
+    assert out["test_reports"]
+    assert all({"name", "runs", "executions", "last_outcome", "run_reports"} <= row.keys()
+               for row in out["test_reports"])

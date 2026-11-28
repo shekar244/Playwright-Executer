@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -36,6 +37,9 @@ HEADERS = {"X-API-Token": os.environ["GRID_API_TOKEN"]} if os.getenv("GRID_API_T
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 CODE_MAX_BYTES = 100 * 1024 * 1024  # largest snapshot tarball accepted from the coordinator
+TEST_DATA_MAX_BYTES = 100 * 1024 * 1024
+TEST_DATA_MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
+GRID_TEST_DATA_PATH = Path("/tmp/grid_test_data")
 ALLURE_UPLOAD_BACKOFF = (2, 5)  # seconds slept between the upload attempts
 _ATTACHMENT_RE = re.compile(r"-attachment(\..*)?$")
 _live = None  # live_view.LiveView while this pod serves a live view (GRID_LIVE_VIEW=1), else None
@@ -67,6 +71,61 @@ def _tail(text: str) -> str:
 def _printable(value, limit: int = 100) -> str:
     """A repo/sha from the network, made safe to print or send back in a message."""
     return re.sub(r"[^A-Za-z0-9._-]", "?", str(value))[:limit]
+
+
+# ---------------------------------------------------------------- Grid test data
+
+def _reset_test_data_dir() -> None:
+    """Remove every file a previous chunk left at the fixed test-data path, including a symlink."""
+    try:
+        if GRID_TEST_DATA_PATH.is_symlink() or GRID_TEST_DATA_PATH.is_file():
+            GRID_TEST_DATA_PATH.unlink(missing_ok=True)
+        elif GRID_TEST_DATA_PATH.exists():
+            code_download.force_rmtree(GRID_TEST_DATA_PATH)
+    except OSError:
+        code_download.force_rmtree(GRID_TEST_DATA_PATH)
+
+
+def _checksum_header(response) -> str:
+    return str(response.headers.get("X-Content-SHA256") or "").strip().lower()
+
+
+def prepare_test_data(chunk_id: str, lease_token: str | None) -> str | None:
+    """Download and extract the chunk's data snapshot; return None on success, else a safe error."""
+    _reset_test_data_dir()
+    url = f"{COORDINATOR_URL}/api/chunks/{quote(chunk_id, safe='')}/test-data"
+    headers = dict(HEADERS)
+    if lease_token is not None:
+        headers["X-Lease-Token"] = lease_token
+    try:
+        with requests.head(url, headers=headers, timeout=(10, 30), allow_redirects=False) as head:
+            if head.status_code != 200:
+                return f"Grid test data is unavailable (HTTP {head.status_code})"
+            expected = _checksum_header(head)
+            if not code_download.SHA256_RE.fullmatch(expected):
+                return "Grid test data did not include a valid checksum"
+        with requests.get(url, headers=headers, stream=True, timeout=(10, 60),
+                          allow_redirects=False) as response:
+            if response.status_code != 200:
+                return f"Grid test data download failed (HTTP {response.status_code})"
+            if _checksum_header(response) != expected:
+                return "Grid test data changed between metadata and download"
+            data = bytearray()
+            for block in response.raw.stream(1 << 20, decode_content=False):
+                data += block
+                if len(data) > TEST_DATA_MAX_BYTES:
+                    return "Grid test data exceeds the 100 MiB download limit"
+        body = bytes(data)
+        if hashlib.sha256(body).hexdigest() != expected:
+            return "Grid test data failed its SHA-256 check"
+        safe_extract_tar(
+            io.BytesIO(body), GRID_TEST_DATA_PATH,
+            max_members=MAX_TAR_MEMBERS, max_bytes=TEST_DATA_MAX_UNPACKED_BYTES,
+        )
+        return None
+    except (requests.RequestException, ValueError, OSError) as exc:
+        _reset_test_data_dir()
+        return f"Could not prepare Grid test data ({type(exc).__name__})"
 
 
 # ---------------------------------------------------------------- code delivery
@@ -138,6 +197,7 @@ def build_test_env(environment: str, results_file: str, snapshot: bool = False, 
     env["GRID_RESULTS_FILE"] = results_file
     env["GRID_POD"] = RUNNER_ID
     env["BROWSER"] = BROWSER
+    env["GRID_TEST_DATA_DIR"] = str(GRID_TEST_DATA_PATH)
     src = framework_src_dir()
     if src:  # gridtest must import from any cwd (the snapshot has no grid conftest)
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [src, env.get("PYTHONPATH")]))
@@ -220,7 +280,9 @@ def _run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args=None) 
 
 
 def run_assigned_tests(tests: list[str], environment: str = "", repo: str | None = None,
-                       sha: str | None = None, allure_dir: str | None = None, pytest_args=None) -> list[dict]:
+                       sha: str | None = None, allure_dir: str | None = None, pytest_args=None,
+                       test_data_chunk_id: str | None = None,
+                       lease_token: str | None = None) -> list[dict]:
     """Run one chunk. Without repo/sha: the tests baked into the image, from the working directory.
 
     With repo/sha: from that snapshot (cwd = the snapshot) and, when allure_dir is given and
@@ -229,19 +291,25 @@ def run_assigned_tests(tests: list[str], environment: str = "", repo: str | None
     """
     snapshot = bool(repo or sha)
     cwd = None
-    if snapshot:
-        cwd = resolve_code(repo, sha)
-        if cwd is None:
-            message = (f"Code for {_printable(repo)}@{_printable(sha, 7)} is not available "
-                       f"(looked in {_code_root()} and on the coordinator)")
-            return [_chunk_result(tests, environment, False, 0.0, [], "", message)]
-        if allure_dir:
-            os.makedirs(allure_dir, exist_ok=True)
+    _reset_test_data_dir()
+    if test_data_chunk_id:
+        error = prepare_test_data(test_data_chunk_id, lease_token)
+        if error:
+            return [_chunk_result(tests, environment, False, 0.0, [], "", error)]
     try:
+        if snapshot:
+            cwd = resolve_code(repo, sha)
+            if cwd is None:
+                message = (f"Code for {_printable(repo)}@{_printable(sha, 7)} is not available "
+                           f"(looked in {_code_root()} and on the coordinator)")
+                return [_chunk_result(tests, environment, False, 0.0, [], "", message)]
+            if allure_dir:
+                os.makedirs(allure_dir, exist_ok=True)
         return [_run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args)]
     finally:
         if cwd is not None:
             code_download.discard_snapshot(cwd, _work_dir())  # never reused; a volume path is left alone
+        _reset_test_data_dir()
 
 
 # ---------------------------------------------------------------- Allure results upload
@@ -453,14 +521,20 @@ def poll_and_execute():
                 tests = data["tests"]
                 repo, sha = data.get("repo"), data.get("sha")  # null for runs that carry no code reference
                 code = f", code={_printable(repo)}@{_printable(sha, 7)}" if repo or sha else ""
+                data_note = f", test_data={GRID_TEST_DATA_PATH}" if data.get("has_test_data") is True else ""
                 token = leasing.accept(data.get("lease_token"), _log)  # None from an old coordinator
                 pytest_args = data.get("pytest_args") or None  # admin-configured options chosen for the run
 
-                print(f"[{RUNNER_ID}] Leased {chunk_id}{code}: {tests}")
+                print(f"[{RUNNER_ID}] Leased {chunk_id}{code}{data_note}: {tests}")
                 in_flight.update(chunk_id=chunk_id, lease_token=token)
                 with tempfile.TemporaryDirectory(prefix="grid-allure-") as allure_dir:
-                    results = run_assigned_tests(tests, "", repo, sha,
-                                                 allure_dir if (repo or sha) else None, pytest_args)
+                    args = (tests, "", repo, sha, allure_dir if (repo or sha) else None, pytest_args)
+                    if data.get("has_test_data") is True:
+                        results = run_assigned_tests(
+                            *args, test_data_chunk_id=chunk_id, lease_token=token
+                        )
+                    else:
+                        results = run_assigned_tests(*args)
                     accepted = submit_results(chunk_id, results, token)
                     in_flight.update(chunk_id=None, lease_token=None)
                     if accepted and (repo or sha):  # after the results: never delays or fails the chunk

@@ -26,3 +26,8 @@ def test_no_inline_handler_in_the_grid_script_carries_data():
     """Ids and names go through data attributes and one delegated click handler, never through onclick="f('...')"."""
     source = (JS_DIR / "grid.js").read_text()
     assert "onclick=" not in source
+
+
+def test_no_inline_handler_in_the_scheduler_script_carries_data():
+    source = (JS_DIR / "scheduler.js").read_text()
+    assert "onclick=" not in source

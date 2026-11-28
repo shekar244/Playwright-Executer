@@ -30,6 +30,7 @@ def test_child_env_drops_the_grid_credentials_and_sets_the_grid_variables(runner
     assert env["BROWSER"] == "chromium"
     assert env["TEST_ENV"] == "qa"
     assert env["GRID_RESULTS_FILE"] == "/tmp/results.json"
+    assert env["GRID_TEST_DATA_DIR"] == str(runner.GRID_TEST_DATA_PATH)
     assert env["UNRELATED"] == "kept"
     assert env["PYTHONPATH"].split(os.pathsep) == [PROJECT_SRC, "/already/here"]
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"

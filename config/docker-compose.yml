@@ -67,6 +67,15 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?run scripts/local-up.sh or create config/.env}
       GRID_COORDINATOR_URL: http://coordinator:8000
       GRID_API_TOKEN: ${GRID_API_TOKEN}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Amplify Scheduler}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_TIMEOUT: ${SMTP_TIMEOUT:-20}
+      AMPLIFY_PUBLIC_URL: ${AMPLIFY_PUBLIC_URL:-}
     volumes:
       - amplify-data:/app/data
     ports:

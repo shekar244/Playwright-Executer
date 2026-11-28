@@ -40,6 +40,8 @@ class FakeCoordinator:
 
     def __init__(self):
         self.code = {}  # (repo, sha) -> (bytes, X-Content-SHA256 header value or None)
+        self.test_data = {}  # chunk_id -> (bytes, X-Content-SHA256 header value or None)
+        self.test_data_head_checksums = {}
         self.head_checksums = {}  # (repo, sha) -> what HEAD announces instead of the GET header
         self.leases = []  # handed out in order by /api/runner/lease, then 404
         self.allure_statuses = []  # answers for chunk allure PUTs, consumed in order, then 200
@@ -86,6 +88,7 @@ class FakeCoordinator:
                 coordinator.requests.append((method, path, dict(self.headers), body))
                 coordinator.queries.append((method, path, query))
                 code = re.fullmatch(r"/api/code/([^/]+)/([^/]+)", path)
+                test_data = re.fullmatch(r"/api/chunks/([^/]+)/test-data", path)
                 allure = re.fullmatch(r"/api/chunks/([^/]+)/allure", path)
                 release = re.fullmatch(r"/api/chunks/([^/]+)/release", path)
                 written = None  # the chunk a write request is about
@@ -105,6 +108,21 @@ class FakeCoordinator:
                     data, checksum = entry
                     if method == "HEAD" and code.groups() in coordinator.head_checksums:
                         checksum = coordinator.head_checksums[code.groups()]
+                    headers = {"Content-Type": "application/gzip"}
+                    if checksum is not None:
+                        headers["X-Content-SHA256"] = checksum
+                    return self._reply(200, data, headers)
+                if method in ("GET", "HEAD") and test_data:
+                    chunk_id = test_data.group(1)
+                    if not self._lease_secret_ok(chunk_id):
+                        coordinator.rejected.append((method, path))
+                        return self._reply(403, {"detail": "Invalid lease token for this chunk"})
+                    entry = coordinator.test_data.get(chunk_id)
+                    if entry is None:
+                        return self._reply(404, {"detail": "not found"})
+                    data, checksum = entry
+                    if method == "HEAD" and chunk_id in coordinator.test_data_head_checksums:
+                        checksum = coordinator.test_data_head_checksums[chunk_id]
                     headers = {"Content-Type": "application/gzip"}
                     if checksum is not None:
                         headers["X-Content-SHA256"] = checksum
@@ -160,6 +178,15 @@ class FakeCoordinator:
             self.head_checksums.pop((repo, sha), None)
         else:
             self.head_checksums[(repo, sha)] = head_checksum
+
+    def serve_test_data(self, chunk_id, tar_bytes, checksum="auto", head_checksum=None):
+        if checksum == "auto":
+            checksum = hashlib.sha256(tar_bytes).hexdigest()
+        self.test_data[chunk_id] = (tar_bytes, checksum)
+        if head_checksum is None:
+            self.test_data_head_checksums.pop(chunk_id, None)
+        else:
+            self.test_data_head_checksums[chunk_id] = head_checksum
 
     def secrets_sent(self) -> dict:
         """(method, path) -> X-Lease-Token for every request that carried the header."""

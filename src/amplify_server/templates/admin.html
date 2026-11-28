@@ -254,6 +254,34 @@
       <div id="secretsStatus" class="hint" style="display:none;"></div>
     </div>
   </div>
+
+  <div class="admin-section">
+    <div class="admin-section-header">
+      Scheduler Email — SMTP
+      <span class="count-badge" id="smtpBadge">loading</span>
+    </div>
+    <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
+      <div class="hint">Shared outgoing mail settings for Scheduler completion emails. Environment values are used
+        until an admin saves values here. The password is masked and never returned in plaintext. Set a public Amplify
+        URL if email bodies should include a link back to the app.</div>
+      <div class="sc-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field"><label style="font-size:11px;font-weight:600;">SMTP host</label><input type="text" id="smtp_host" placeholder="smtp.company.com"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">Port</label><input type="number" id="smtp_port" min="1" max="65535" value="587"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">Username</label><input type="text" id="smtp_username" autocomplete="off"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">Password</label><input type="password" id="smtp_password" autocomplete="new-password"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">From email</label><input type="email" id="smtp_from_email" placeholder="qa-automation@company.com"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">From name</label><input type="text" id="smtp_from_name" value="Amplify Scheduler"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">Security</label>
+          <select id="smtp_security"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option><option value="none">None</option></select></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">Timeout (seconds)</label><input type="number" id="smtp_timeout" min="5" max="120" value="20"></div>
+        <div class="field"><label style="font-size:11px;font-weight:600;">Public Amplify URL</label><input type="url" id="smtp_public_url" placeholder="https://amplify.company.com"></div>
+        <div class="field" style="display:flex;align-items:flex-end;">
+          <button type="button" class="btn btn-accent" onclick="saveSmtpConfig()" style="width:100%;">Save Scheduler Email</button>
+        </div>
+      </div>
+      <div id="smtpStatus" class="hint" style="display:none;"></div>
+    </div>
+  </div>
   </div>
 
   <div class="admin-tab-pane" id="admin-pane-grid">
@@ -568,6 +596,19 @@ async function loadServerSecrets() {
   set('sc_access_key', z.access_key);
   set('sc_secret_key', z.secret_key);
   set('sc_project_key', z.project_key);
+  const smtp = data.smtp || {};
+  const smtpBadge = document.getElementById('smtpBadge');
+  smtpBadge.textContent = smtp.configured ? 'configured' : 'not set';
+  smtpBadge.style.background = smtp.configured ? 'var(--green)' : 'var(--red)';
+  set('smtp_host', smtp.host);
+  set('smtp_port', smtp.port || 587);
+  set('smtp_username', smtp.username);
+  set('smtp_password', smtp.password);
+  set('smtp_from_email', smtp.from_email);
+  set('smtp_from_name', smtp.from_name || 'Amplify Scheduler');
+  set('smtp_security', smtp.security || 'starttls');
+  set('smtp_timeout', smtp.timeout || 20);
+  set('smtp_public_url', smtp.public_url);
 }
 
 async function saveServerSecrets() {
@@ -602,6 +643,35 @@ async function saveServerSecrets() {
     status.textContent = r.error || 'Save failed';
     status.style.color = 'var(--red)';
   }
+}
+
+async function saveSmtpConfig() {
+  const get = id => (document.getElementById(id)?.value || '').trim();
+  const smtp = {
+    host: get('smtp_host'), port: Number(get('smtp_port') || 587),
+    username: get('smtp_username'), from_email: get('smtp_from_email'),
+    from_name: get('smtp_from_name'), security: get('smtp_security'),
+    timeout: Number(get('smtp_timeout') || 20), public_url: get('smtp_public_url'),
+  };
+  const password = get('smtp_password');
+  if (!password.includes('•')) smtp.password = password;
+  const status = document.getElementById('smtpStatus');
+  status.style.display = 'block';
+  status.style.color = 'var(--accent)';
+  status.textContent = 'Saving…';
+  const result = await api('/api/admin/server-config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ smtp }),
+  });
+  if (!result.ok) {
+    status.style.color = 'var(--red)';
+    status.textContent = result.error || 'Save failed';
+    return;
+  }
+  status.style.color = 'var(--green)';
+  status.textContent = 'Scheduler SMTP settings saved';
+  loadServerSecrets();
+  loadActivity();
 }
 
 // ── Grid coordinator ─────────────────────────────────────────────────────────

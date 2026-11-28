@@ -230,8 +230,11 @@ async function gridStartRun() {
       body: JSON.stringify(payload),
     });
     const from = run.repo && run.sha ? ` from ${run.repo}@${String(run.sha).slice(0, 7)}` : '';
+    const dataNote = run.grid_test_data?.files
+      ? `; ${run.grid_test_data.files} Grid test-data file(s) at ${run.grid_test_data.runner_path}`
+      : '';
     msg.className = 'grid-msg';
-    msg.textContent = `Started ${run.run_id}${from}: ${run.chunks_queued} chunks on ${_gList(run.browsers).join(', ')}`;
+    msg.textContent = `Started ${run.run_id}${from}: ${run.chunks_queued} chunks on ${_gList(run.browsers).join(', ')}${dataNote}`;
     const notes = [];                                // textContent: the repo name comes from a folder name
     if (run.dirty) notes.push(`⚠ ${run.repo} has uncommitted changes. They are not included — the run uses the committed state (${String(run.sha).slice(0, 7)}).`);
     if (run.warning) notes.push(`⚠ ${run.warning}`);

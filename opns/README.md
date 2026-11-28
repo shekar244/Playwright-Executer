@@ -49,6 +49,8 @@
                                                              └─────────────────────────┘
 ```
 
+The Amplify PVC is also the durable home for each user's `grid_test_data` uploads. Grid test-data snapshots are copied to the coordinator PVC per run, then extracted by each runner at `/tmp/grid_test_data` for one chunk only; no shared runner data volume is needed.
+
 ---
 
 ## Deployment (Step by Step)

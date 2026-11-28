@@ -1,0 +1,452 @@
+"""SMTP delivery for Scheduler completion notifications."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from html import escape
+import re
+import smtplib
+import ssl
+from email.message import EmailMessage
+from email.utils import parseaddr
+from urllib.parse import urlsplit
+
+from amplify_server import payload_coerce as pc
+from amplify_server.server_secrets import load_smtp_config
+
+EMAIL = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
+MAX_EMAIL_TEST_CASES = 200
+
+
+class SchedulerEmailError(RuntimeError):
+    """A notification could not be composed or delivered."""
+
+
+def _safe_url(value) -> str:
+    url = pc.text(value, 2000).strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return ""
+    parts = urlsplit(url)
+    return url if parts.scheme in ("http", "https") and parts.netloc else ""
+
+
+def _display_text(value, limit: int = 200) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", pc.text(value, limit)).strip()
+
+
+def _run_context(run: dict) -> tuple[str, list[str], list[str], int]:
+    environment = _display_text(run.get("environment"), 200)
+    browsers = list(dict.fromkeys(
+        value for value in (
+            _display_text(browser, 60) for browser in run.get("browsers", [])
+        ) if value
+    )) if isinstance(run.get("browsers"), list) else []
+    if not browsers:
+        browsers = []
+        for chunk in pc.dicts(run.get("chunk_details")):
+            browser = _display_text(chunk.get("browser"), 60)
+            if browser and browser not in browsers:
+                browsers.append(browser)
+
+    names, seen = [], set()
+
+    def remember(value) -> None:
+        name = _display_text(value, 500)
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+
+    for chunk in pc.dicts(run.get("chunk_details")):
+        if not isinstance(chunk.get("results"), list):
+            continue
+        for result in pc.dicts(chunk.get("results")):
+            if not isinstance(result.get("test_results"), list):
+                continue
+            for test in pc.dicts(result.get("test_results")):
+                remember(test.get("nodeid"))
+    if not seen:
+        for selected in pc.texts(run.get("tests")):
+            remember(selected)
+    total = len(names)
+    return environment, browsers, names[:MAX_EMAIL_TEST_CASES], total
+
+
+def _finished_at(value) -> str:
+    raw = pc.text(value, 80)
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+    except (ValueError, OverflowError):
+        return raw
+
+
+def _completion_html(job: dict, execution: dict, run: dict, report_name: str, outcome: str,
+                     environment: str, browsers: list[str], test_cases: list[str], test_case_total: int,
+                     passed: int, failed: int, skipped: int, chunks_done: int,
+                     chunks_total: int, report_url: str, download_url: str,
+                     public_url: str) -> str:
+    name = _display_text(job.get("name") or "Scheduled Grid run", 100)
+    report_name = _display_text(report_name, 100) or name
+    run_id = _display_text(execution.get("run_id") or "not started", 100)
+    run_status = _display_text(
+        run.get("status") or execution.get("run_status") or execution.get("status") or "unknown", 40
+    ).replace("_", " ").title()
+    finished = _finished_at(execution.get("finished_at"))
+    error = pc.text(execution.get("error"), 2000)
+    total = passed + failed + skipped
+    pass_rate = f"{(100 * passed / total):.1f}%" if total else "—"
+    status = outcome.lower()
+    palette = {
+        "passed": ("#ecfdf5", "#047857", "Passed"),
+        "failed": ("#fef2f2", "#b91c1c", "Failed"),
+        "broken": ("#fef2f2", "#b91c1c", "Broken"),
+        "cancelled": ("#fff7ed", "#c2410c", "Cancelled"),
+        "completed": ("#eff6ff", "#1d4ed8", "Completed"),
+    }.get(status, ("#f3f4f6", "#4b5563", "Unknown"))
+    status_bg, status_color, status_label = palette
+    e = lambda value: escape(str(value), quote=True)
+
+    detail_rows = [
+        ("Schedule", name),
+        ("Environment", environment or "Not recorded"),
+        ("Browser(s)", ", ".join(browsers) or "Not recorded"),
+        ("Grid run", run_id),
+        ("Run status", run_status),
+        ("Chunks", f"{chunks_done} / {chunks_total} completed"),
+    ]
+    if finished:
+        detail_rows.append(("Completed", finished))
+    details = "".join(
+        f"""
+          <tr>
+            <td style="padding:11px 14px; border-bottom:1px solid #e5e7eb; color:#64748b;
+                       font:700 11px Arial, sans-serif; letter-spacing:.04em; text-transform:uppercase;
+                       width:132px;">{e(label)}</td>
+            <td style="padding:11px 14px; border-bottom:1px solid #e5e7eb; color:#0f172a;
+                       font:14px Arial, sans-serif;">{e(value)}</td>
+          </tr>"""
+        for label, value in detail_rows
+    )
+
+    test_rows = "".join(
+        f"""
+          <tr>
+            <td style="padding:9px 12px; border-bottom:1px solid #eef2f7; color:#94a3b8;
+                       font:700 11px Arial, sans-serif; width:38px; text-align:right;">{index:02d}</td>
+            <td style="padding:9px 12px; border-bottom:1px solid #eef2f7; color:#334155;
+                       font:12px Consolas, 'Courier New', monospace; overflow-wrap:anywhere;">{e(test)}</td>
+          </tr>"""
+        for index, test in enumerate(test_cases, start=1)
+    )
+    if len(test_cases) < test_case_total:
+        test_rows += f"""
+          <tr>
+            <td colspan="2" style="padding:10px 12px; color:#64748b; font:12px Arial, sans-serif;">
+              Showing the first {len(test_cases)} of {test_case_total} test cases. Open the report for the complete list.
+            </td>
+          </tr>"""
+    test_section = f"""
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+             style="margin-top:18px; border:1px solid #e5e7eb; border-radius:10px;
+                    border-collapse:separate; overflow:hidden; background:#ffffff;">
+        <tr>
+          <td colspan="2" style="padding:12px 14px; color:#0f172a; background:#f8fafc;
+                                 border-bottom:1px solid #e5e7eb; font:700 12px Arial, sans-serif;">
+            Test cases <span style="color:#94a3b8; font-weight:400;">({test_case_total})</span>
+          </td>
+        </tr>
+        {test_rows}
+      </table>
+    """ if test_cases else """
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+             style="margin-top:18px; border:1px solid #e5e7eb; border-radius:10px; background:#ffffff;">
+        <tr>
+          <td style="padding:12px 14px; color:#64748b; font:12px Arial, sans-serif;">
+            No test-case names were returned by this run.
+          </td>
+        </tr>
+      </table>
+    """
+
+    metrics = "".join(
+        f"""
+        <td style="padding:0 5px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                 style="border:1px solid #e5e7eb; border-radius:10px; background:{color};">
+            <tr><td align="center" style="padding:14px 8px 4px; color:{text}; font:700 24px Arial, sans-serif;">{e(value)}</td></tr>
+            <tr><td align="center" style="padding:0 8px 13px; color:#64748b; font:700 10px Arial, sans-serif;
+                                         letter-spacing:.05em; text-transform:uppercase;">{e(label)}</td></tr>
+          </table>
+        </td>"""
+        for label, value, color, text in (
+            ("Passed", passed, "#f0fdf4", "#15803d"),
+            ("Failed", failed, "#fef2f2", "#b91c1c"),
+            ("Skipped", skipped, "#fffaf0", "#b45309"),
+            ("Pass rate", pass_rate, "#eff6ff", "#1d4ed8"),
+        )
+    )
+
+    actions = []
+    if report_url:
+        actions.append(
+            f"""<td style="padding:0 6px;">
+              <a href="{e(report_url)}" style="display:inline-block; padding:11px 20px; border-radius:8px;
+                 background:#2563eb; color:#ffffff; font:700 13px Arial, sans-serif; text-decoration:none;">
+                View report
+              </a>
+            </td>"""
+        )
+    if download_url:
+        actions.append(
+            f"""<td style="padding:0 6px;">
+              <a href="{e(download_url)}" style="display:inline-block; padding:10px 20px; border:1px solid #cbd5e1;
+                 border-radius:8px; background:#ffffff; color:#334155; font:700 13px Arial, sans-serif;
+                 text-decoration:none;">
+                Download ZIP
+              </a>
+            </td>"""
+        )
+    action_table = f"""
+      <table role="presentation" align="center" cellpadding="0" cellspacing="0" style="margin:22px auto 6px;">
+        <tr>{''.join(actions)}</tr>
+      </table>
+    """ if actions else ""
+
+    error_block = f"""
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+             style="margin-top:18px; border:1px solid #fecaca; border-radius:10px; background:#fef2f2;">
+        <tr>
+          <td style="padding:13px 15px; color:#991b1b; font:13px Arial, sans-serif; line-height:1.5;">
+            <strong>Execution note</strong><br>{e(error)}
+          </td>
+        </tr>
+      </table>
+    """ if error else ""
+
+    public_link = f"""
+      <a href="{e(public_url)}" style="color:#64748b; text-decoration:underline;">Open Amplify</a>
+      <span style="color:#cbd5e1;">&nbsp;·&nbsp;</span>
+    """ if public_url else ""
+    report_note = (
+        '<p style="margin:10px 0 0; color:#94a3b8; font:11px Arial, sans-serif;">'
+        'Report links are read-only and expire after seven days.</p>'
+        if report_url or download_url else ""
+    )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Amplify Scheduler result</title>
+  <style>
+    @media only screen and (max-width: 600px) {{
+      .email-shell {{ width:100% !important; }}
+      .email-pad {{ padding-left:20px !important; padding-right:20px !important; }}
+    }}
+  </style>
+</head>
+<body style="margin:0; padding:0; background:#eef2f7;">
+  <div style="display:none; max-height:0; overflow:hidden; color:#eef2f7; opacity:0;">
+    {e(report_name)}: {e(status_label)} — {passed} passed, {failed} failed, {skipped} skipped.
+  </div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef2f7;">
+    <tr>
+      <td align="center" style="padding:28px 12px;">
+        <table class="email-shell" role="presentation" width="640" cellpadding="0" cellspacing="0"
+               style="width:640px; max-width:640px; border-collapse:collapse; overflow:hidden;
+                      border:1px solid #dbe3ee; border-radius:14px; background:#ffffff;">
+          <tr>
+            <td class="email-pad" style="padding:18px 28px; background:#0f172a;">
+              <table role="presentation" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="width:34px; height:34px; border-radius:9px; background:#2563eb; color:#ffffff;
+                             text-align:center; font:700 16px Arial, sans-serif;">A</td>
+                  <td style="padding-left:11px; color:#ffffff; font:700 16px Arial, sans-serif;">Amplify Scheduler</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td class="email-pad" style="padding:30px 28px 12px;">
+              <p style="margin:0 0 8px; color:#64748b; font:700 11px Arial, sans-serif;
+                        letter-spacing:.08em; text-transform:uppercase;">Grid run completed</p>
+              <h1 style="margin:0; color:#0f172a; font:700 27px Arial, sans-serif; line-height:1.2;">{e(report_name)}</h1>
+              <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:16px;">
+                <tr>
+                  <td style="padding:7px 12px; border-radius:999px; background:{status_bg}; color:{status_color};
+                             font:700 12px Arial, sans-serif;">{e(status_label.upper())}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td class="email-pad" style="padding:14px 23px 6px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                <tr>{metrics}</tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td class="email-pad" style="padding:14px 28px 22px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                     style="border:1px solid #e5e7eb; border-radius:10px; border-collapse:separate;
+                            overflow:hidden; background:#ffffff;">
+                {details}
+              </table>
+              {error_block}
+              {test_section}
+              {action_table}
+              {report_note}
+            </td>
+          </tr>
+          <tr>
+            <td class="email-pad" align="center" style="padding:16px 28px 20px; background:#f8fafc;
+                                                        border-top:1px solid #e5e7eb;">
+              <p style="margin:0; color:#94a3b8; font:11px Arial, sans-serif; line-height:1.5;">
+                {public_link}This is an automated message from Amplify.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+
+def normalize_recipients(values) -> list[str]:
+    if not isinstance(values, list):
+        raise ValueError("recipients must be a list of email addresses")
+    if len(values) > 50:
+        raise ValueError("at most 50 email recipients are allowed")
+    cleaned = []
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("each recipient must be an email address")
+        address = value.strip()
+        if len(address) > 254 or any(c in address for c in "\r\n") \
+                or not EMAIL.fullmatch(address) or parseaddr(address)[1] != address:
+            raise ValueError(f"Invalid email address: {address or '(blank)'}")
+        if address.lower() not in {item.lower() for item in cleaned}:
+            cleaned.append(address)
+    return cleaned
+
+
+def completion_message(job: dict, execution: dict, run: dict, recipients: list[str]) -> EmailMessage:
+    config = load_smtp_config()
+    sender = str(config.get("from_email") or "").strip()
+    if not config.get("host") or not sender:
+        raise SchedulerEmailError("Scheduler SMTP is not configured; ask an admin to set the SMTP host and From email")
+    try:
+        sender = normalize_recipients([sender])[0]
+        recipients = normalize_recipients(recipients)
+    except ValueError as exc:
+        raise SchedulerEmailError(str(exc)) from None
+    name = _display_text(job.get("name") or "Scheduled Grid run", 100)
+    notifications = job.get("notifications")
+    email_options = notifications.get("email", {}) if isinstance(notifications, dict) else {}
+    email_options = email_options if isinstance(email_options, dict) else {}
+    report_name = _display_text(email_options.get("report_name") or "", 100) or name
+    run_id = _display_text(execution.get("run_id") or "not started", 100)
+    raw_outcome = str(execution.get("outcome") or run.get("outcome") or execution.get("status") or "unknown").lower()
+    outcome = raw_outcome.upper() if raw_outcome in (
+        "passed", "failed", "broken", "cancelled", "completed",
+    ) else "UNKNOWN"
+    subject = f"[Amplify Scheduler] {report_name}: {outcome}"
+    passed = pc.count(run.get("passed"))
+    failed = pc.count(run.get("failed"))
+    skipped = pc.count(run.get("skipped"))
+    chunks = run.get("chunks") if isinstance(run.get("chunks"), dict) else {}
+    chunks_done = pc.count(chunks.get("completed"))
+    chunks_total = pc.count(chunks.get("total"))
+    environment, browsers, test_cases, test_case_total = _run_context(
+        run if isinstance(run, dict) else {}
+    )
+    lines = [
+        f"Report: {report_name}",
+        f"Schedule: {name}",
+        f"Environment: {environment or 'Not recorded'}",
+        f"Browser(s): {', '.join(browsers) or 'Not recorded'}",
+        f"Grid run: {run_id}",
+        f"Result: {outcome}",
+        f"Run status: {run.get('status') or execution.get('run_status') or execution.get('status') or 'unknown'}",
+    ]
+    lines.extend([
+        f"Passed: {passed}",
+        f"Failed: {failed}",
+        f"Skipped: {skipped}",
+        f"Chunks: {chunks_done}/{chunks_total} completed",
+    ])
+    if test_cases:
+        lines.extend(["", f"Test cases ({test_case_total}):"])
+        lines.extend(f"- {test}" for test in test_cases)
+        if len(test_cases) < test_case_total:
+            lines.append(
+                f"Showing the first {len(test_cases)} of {test_case_total}; open the report for the complete list."
+            )
+    else:
+        lines.extend(["", "Test cases: No test-case names were returned by this run."])
+    if execution.get("error"):
+        lines.extend(["", f"Error: {execution['error']}"])
+    if execution.get("report_url"):
+        lines.extend(["", f"View report: {execution['report_url']}"])
+    if execution.get("download_url"):
+        lines.append(f"Download report: {execution['download_url']}")
+    if execution.get("report_url") or execution.get("download_url"):
+        lines.append("Report links are read-only capabilities and expire after seven days.")
+    public_url = str(config.get("public_url") or "").strip().rstrip("/")
+    if public_url:
+        lines.extend(["", f"Open Amplify: {public_url}/"])
+    message = EmailMessage()
+    display = str(config.get("from_name") or "Amplify Scheduler").strip()
+    if len(display) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in display):
+        raise SchedulerEmailError("SMTP From name contains invalid characters")
+    message["From"] = f"{display} <{sender}>"
+    message["To"] = ", ".join(recipients)
+    message["Subject"] = subject
+    message["Auto-Submitted"] = "auto-generated"
+    message.set_content("\n".join(lines))
+    message.add_alternative(
+        _completion_html(
+            job, execution, run, report_name, outcome.lower(), environment, browsers,
+            test_cases, test_case_total, passed, failed, skipped, chunks_done, chunks_total,
+            _safe_url(execution.get("report_url")), _safe_url(execution.get("download_url")),
+            _safe_url(config.get("public_url")),
+        ),
+        subtype="html",
+    )
+    return message
+
+
+def send_message(message: EmailMessage) -> None:
+    config = load_smtp_config()
+    host, port = str(config.get("host") or "").strip(), int(config.get("port") or 587)
+    if not host:
+        raise SchedulerEmailError("Scheduler SMTP host is not configured")
+    security = config.get("security") or "starttls"
+    timeout = int(config.get("timeout") or 20)
+    try:
+        client_cls = smtplib.SMTP_SSL if security == "ssl" else smtplib.SMTP
+        with client_cls(host, port, timeout=timeout) as client:
+            client.ehlo()
+            if security == "starttls":
+                client.starttls(context=ssl.create_default_context())
+                client.ehlo()
+            username, password = config.get("username") or "", config.get("password") or ""
+            if username:
+                if not password:
+                    raise SchedulerEmailError("SMTP password is required when a username is configured")
+                client.login(username, password)
+            client.send_message(message)
+    except SchedulerEmailError:
+        raise
+    except Exception as exc:
+        raise SchedulerEmailError(f"SMTP delivery failed: {exc}") from exc
+
+
+def send_completion(job: dict, execution: dict, run: dict, recipients: list[str]) -> None:
+    send_message(completion_message(job, execution, run, recipients))

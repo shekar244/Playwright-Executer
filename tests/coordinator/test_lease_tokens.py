@@ -96,7 +96,8 @@ class LeaseSession:
         self.calls.append((" ".join(str(statement).split()), params))
         token = params["lease_token"]
         row = SimpleNamespace(chunk_id="c-1", tests=["tests/test_a.py"], run_id=RUN, environment="qa",
-                              browser="chrome", repo=None, sha=None, lease_token=token, pytest_args=None)
+                              browser="chrome", repo=None, sha=None, test_data_ref=None,
+                              lease_token=token, pytest_args=None)
         return SimpleNamespace(fetchone=lambda: row if self.has_chunk else None)
 
     def get(self, *_a, **_k):
@@ -127,7 +128,9 @@ def test_lease_without_the_parameter_creates_no_token_and_the_response_is_unchan
     leased = coordinator.lease_chunk(runner_id="w1", browser="chrome", db=db)
     assert db.calls[0][1]["lease_token"] is None
     assert "lease_token" not in leased
-    assert set(leased) == {"chunk_id", "tests", "run_id", "browser", "repo", "sha", "pytest_args"}
+    assert set(leased) == {
+        "chunk_id", "tests", "run_id", "browser", "repo", "sha", "has_test_data", "pytest_args"
+    }
     assert leased["pytest_args"] == []                       # a run without extra arguments
 
 
@@ -316,13 +319,17 @@ def test_the_lease_token_is_never_in_any_get_response(populated, coordinator, mo
               "/api/runs/{run_id}/report/info": [f"/api/runs/{RUN}/report/info"],
               "/api/runs/{run_id}/report": [f"/api/runs/{RUN}/report"],
               "/api/code/{repo}/{sha}": ["/api/code/demo/" + "a" * 40],
+              "/api/chunks/{chunk_id}/test-data": ["/api/chunks/c-run/test-data"],
               "/api/runners/{runner_id}/view": ["/api/runners/w1/view"]}
     # The lease response carries the secret by design; every other GET route must be walked here.
     assert set(walked) | {"/api/runner/lease"} == _get_routes(coordinator), "a new GET endpoint is not walked"
     for urls in walked.values():
         for url in urls:
             path, _, query = url.partition("?")
-            status, raw = call(populated.app, "GET", path, token=FULL_TOKEN, query=query)
+            status, raw = call(
+                populated.app, "GET", path, token=FULL_TOKEN, query=query,
+                lease=LEASE if path.endswith("/test-data") else None,
+            )
             text = raw.decode() if isinstance(raw, bytes) else json.dumps(raw)
             assert LEASE not in text and "lease_token" not in text, url
             assert status in (200, 404), (url, status)

@@ -1,16 +1,19 @@
 """Tests for the report generator in artifacts.py: real Allure 3 CLI, fake CLIs, concurrency."""
 import asyncio
+import json
 import os
 import re
 import shutil
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from coordinator import artifacts
 from artifact_helpers import FAKE_OK, age, fake_cli, make_tar, put_allure, report_text, result_archive
-from coordinator.artifacts import ArtifactError, ReportService
+from coordinator.artifacts import ArtifactError, Report, ReportService
+from pod_scope_helpers import run_record, seed as seed_records
 
 REAL_ALLURE = shutil.which("allure")
 
@@ -25,6 +28,7 @@ def test_real_allure_cli_builds_one_single_file_report(store, settings):
     report = asyncio.run(reports.render("run-1"))
 
     assert report.path == settings.report_dir / "run-1" / f"{report.key}.html"
+    assert report.key.endswith("-h1")
     text = report_text(report.path)
     assert text.lstrip().lower().startswith("<!doctype html")
     for name in ("test_login_works", "test_cart_fails", "test_search_works", "chrome", "firefox"):
@@ -46,6 +50,60 @@ def test_real_allure_cli_builds_one_single_file_report(store, settings):
     newer = asyncio.run(reports.render("run-1", f'"{report.key}"'))
     assert newer.key != report.key and "test_extra_check" in report_text(newer.path)
     assert '"environment":"edge"' in report_text(newer.path)   # the new browser got its environment too
+
+
+def test_invalid_history_lines_are_removed_without_losing_valid_runs(store, settings):
+    reports = ReportService(settings, store)
+    source = reports._history_path("demo-repo")
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        '{"name":"run-old","testResults":{}}\n'
+        'not-json\n'
+        '["not-an-entry"]\n'
+        '{"name":"run-current","testResults":{}}\n'
+    )
+    work = settings.report_dir / ".work" / "prepare"
+    work.mkdir(parents=True)
+
+    prepared = reports._prepare_history(source, work, "run-current")
+
+    assert json.loads((work / "history-base.jsonl").read_text()) == {"name": "run-old", "testResults": {}}
+    assert prepared == work / "history.jsonl" and not prepared.exists()
+
+
+def test_forgetting_a_run_preserves_every_other_history_entry(store, settings):
+    reports = ReportService(settings, store)
+    source = reports._history_path("demo-repo")
+    source.parent.mkdir(parents=True)
+    source.write_text('{"name":"run-a"}\n{"name":"run-b"}\n{"name":"run-a"}\n')
+
+    assert reports.forget("run-a", "demo-repo") is True
+    assert [json.loads(line)["name"] for line in source.read_text().splitlines()] == ["run-b"]
+    assert reports.forget("run-missing", "demo-repo") is False
+
+
+@pytest.mark.skipif(REAL_ALLURE is None, reason="allure CLI is not on PATH")
+def test_real_allure_reports_append_history_and_replace_the_same_runs_revision(store, settings):
+    reports = ReportService(replace(settings, allure3_bin=REAL_ALLURE), store)
+    put_allure(store, "run-1", "run-1-chrome-001", result_archive(["test_stable"], "chrome"))
+    put_allure(store, "run-2", "run-2-chrome-001", result_archive(["test_stable"], "chrome"))
+
+    asyncio.run(reports.render("run-1", history_scope="demo-repo"))
+    history = reports._history_path("demo-repo")
+    first = [json.loads(line) for line in history.read_text().splitlines()]
+    assert [entry["name"] for entry in first] == ["run-1"]
+    assert first[0]["testResults"]
+
+    asyncio.run(reports.render("run-2", history_scope="demo-repo"))
+    both = [json.loads(line) for line in history.read_text().splitlines()]
+    assert {entry["name"] for entry in both} == {"run-1", "run-2"}
+    second = next(entry for entry in both if entry["name"] == "run-2")
+    assert set(first[0]["testResults"]) & set(second["testResults"])
+
+    put_allure(store, "run-1", "run-1-edge-001", result_archive(["test_extra"], "edge"))
+    asyncio.run(reports.render("run-1", history_scope="demo-repo"))
+    revised = [json.loads(line) for line in history.read_text().splitlines()]
+    assert len(revised) == 2 and {entry["name"] for entry in revised} == {"run-1", "run-2"}
 
 
 # --- report generation: fake CLI (error handling, env, concurrency) ----------------
@@ -71,6 +129,7 @@ def test_cli_gets_the_documented_arguments_and_a_clean_environment(tmp_path, set
     seed(store)
     text = asyncio.run(service(tmp_path, settings, store, FAKE_OK).render("run-1")).path.read_text()
     assert "--single-file" in text and "--report-name run-1" in text
+    assert re.search(r"--history-path \S+/history\.jsonl", text)
     assert re.search(r"--config \S+/environments\.config\.mjs", text) and "--group-by" not in text  # environments per browser
     assert re.search(r"awesome \S+/results --output \S+/out ", text)
     for leaked in ("tok-1", "tok-2", "pw@h", "aws-1", "API_TOKEN", "DATABASE_URL", "AWS_SECRET"):
@@ -97,6 +156,26 @@ def test_results_without_a_browser_label_are_grouped_not_given_environments(tmp_
     put_allure(store, "run-1", "c1", result_archive(["test_a"], browser=None))   # from before the labels existed
     text = asyncio.run(service(tmp_path, settings, store, FAKE_OK).render("run-1")).path.read_text()
     assert "--group-by browser" in text and "--config" not in text
+
+
+def test_report_route_scopes_history_by_the_runs_repository(grid, coordinator, monkeypatch):
+    run = run_record()
+    run.repo = "demo-repo"
+    run_id = run.run_id
+    seed_records(grid.sessions, run)
+    seen = []
+
+    async def render(run_id, etag, history_scope):
+        seen.append((run_id, etag, history_scope))
+        return Report("etag", None)
+
+    monkeypatch.setattr(coordinator.reports, "render", render)
+    request = SimpleNamespace(headers={"if-none-match": '"etag"'})
+    with grid.sessions() as db:
+        response = asyncio.run(coordinator.get_report(run_id, request, db))
+
+    assert response.status_code == 304
+    assert seen == [(run_id, '"etag"', "demo-repo")]
 
 
 def test_the_environments_config_is_not_left_where_the_cli_would_load_it_by_itself(tmp_path, settings, store):
@@ -145,7 +224,7 @@ def test_missing_cli_is_a_503_but_a_matching_etag_still_answers_304(tmp_path, se
     reports = ReportService(replace(settings, allure3_bin="no-such-allure-cli-xyz"), store)
     err = render_error(reports)
     assert (err.status_code, err.detail) == (503, "Allure CLI is not installed on the coordinator")
-    key = artifacts.archive_key(store.list_allure("run-1"))
+    key = reports._report_key(store.list_allure("run-1"))
     assert asyncio.run(reports.render("run-1", f'"{key}"')).path is None
     assert reports.info("run-1") == {"available": True, "chunks_with_allure": 1, "cached": False}
 
@@ -199,7 +278,8 @@ def test_report_concurrency_is_bounded_by_the_semaphore(tmp_path, settings, stor
         seed(store, run)
 
     async def both(reports):
-        return await asyncio.gather(reports.render("run-a"), reports.render("run-b"))
+        return await asyncio.gather(reports.render("run-a", history_scope="repo-a"),
+                                    reports.render("run-b", history_scope="repo-b"))
 
     asyncio.run(both(service(tmp_path, settings, store, script, report_concurrency=1)))
     assert log.read_text().split() == ["start", "end", "start", "end"]
@@ -214,7 +294,7 @@ def test_a_request_that_cannot_get_a_slot_in_time_is_a_503_with_retry_after(tmp_
     seed(store, "run-a")
     seed(store, "run-b")
 
-    def slow_build(self, run_id, argv):  # stands in for a long unpack + generation holding the slot
+    def slow_build(self, run_id, argv, history_scope):  # stands in for a long unpack + generation holding the slot
         time.sleep(1.0)
         return artifacts.Report("k", None)
 
@@ -238,7 +318,7 @@ def test_cancelled_request_does_not_free_the_slot_early(tmp_path, settings, stor
     seed(store, "run-b")
     events = []
 
-    def slow_build(self, run_id, argv):
+    def slow_build(self, run_id, argv, history_scope):
         events.append(f"start-{run_id}")
         time.sleep(0.5)
         events.append(f"end-{run_id}")

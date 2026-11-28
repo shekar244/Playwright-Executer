@@ -1,4 +1,6 @@
 """Permanently deleting Grid runs and their server-side artifacts."""
+import json
+
 import pytest
 
 from coordinator import schemas
@@ -17,13 +19,18 @@ def delete(grid, run=RUN, token=FULL_TOKEN):
 
 
 def test_an_admin_delete_removes_the_run_chunks_and_report_artifacts(grid, store):
-    seed(grid.sessions, run_record(), chunk("c-1", "completed", "lease-token"))
+    run = run_record()
+    run.repo = "demo-repo"
+    seed(grid.sessions, run, chunk("c-1", "completed", "lease-token"))
     allure = store.settings.allure_dir / RUN
     reports = store.settings.report_dir / RUN
+    history = store.settings.report_dir / "history" / "demo-repo" / "allure3-history.jsonl"
     allure.mkdir(parents=True)
     reports.mkdir(parents=True)
+    history.parent.mkdir(parents=True)
     (allure / "c-1.tar.gz").write_text("results")
     (reports / "report.html").write_text("report")
+    history.write_text(json.dumps({"name": RUN}) + "\n" + json.dumps({"name": "run-other"}) + "\n")
 
     status, body = delete(grid)
 
@@ -35,6 +42,7 @@ def test_an_admin_delete_removes_the_run_chunks_and_report_artifacts(grid, store
         assert db.get(RunRecord, RUN) is None
         assert db.get(ChunkRecord, "c-1") is None
     assert not allure.exists() and not reports.exists()
+    assert [json.loads(line)["name"] for line in history.read_text().splitlines()] == ["run-other"]
 
 
 def test_an_unknown_run_is_a_404(grid):

@@ -17,8 +17,10 @@ function _chartTheme() {
 }
 _chartTheme();
 
-const _DASH_STORE = 'amplify-dash-filters-v1';
-const _DASH_DEFAULTS = { source: 'all', env: '', browser: '', pod: '', time: '7', from: '', to: '' };
+const _DASH_STORE = 'amplify-dash-filters-v2';
+const _DASH_DEFAULTS = {
+  source: 'all', env: '', browser: '', pod: '', status: '', test: '', time: '7', from: '', to: '',
+};
 const _DASH_TIMES = ['1', '7', '30', '90', 'all', 'custom'];
 const _dash = { f: { ..._DASH_DEFAULTS }, data: null, seq: 0, ready: false, timer: null, live: false,
                 open: null, shownRun: '', logs: null, logSeq: 0, returnFocus: null,
@@ -72,7 +74,8 @@ function _dashRestore() {
   const f = _dash.f;
   if (!['all', 'grid', 'local'].includes(f.source)) f.source = 'all';
   if (!_DASH_TIMES.includes(f.time)) f.time = '7';
-  ['env', 'browser', 'pod', 'from', 'to'].forEach(k => { if (typeof f[k] !== 'string') f[k] = ''; });
+  ['env', 'browser', 'pod', 'status', 'test', 'from', 'to'].forEach(k => { if (typeof f[k] !== 'string') f[k] = ''; });
+  if (!['', 'passed', 'failed', 'skipped'].includes(f.status)) f.status = '';
 }
 
 function _dashSave() {
@@ -95,6 +98,8 @@ function _dashSyncControls() {
   _dSelect('dfEnv', f.env, 'All environments');       // so a saved filter is never wiped by touching another control
   _dSelect('dfBrowser', f.browser, 'All browsers');
   _dSelect('dfPod', f.pod, 'All pods');
+  _dEl('dfTestStatus').value = f.status;
+  _dEl('dfTestSearch').value = f.test;
   _dEl('dfTime').value = f.time;
   _dEl('dfFrom').value = f.from;
   _dEl('dfTo').value = f.to;
@@ -106,12 +111,19 @@ function _dashReadControls() {
   f.env = _dEl('dfEnv').value;
   f.browser = _dEl('dfBrowser').value;
   f.pod = _dEl('dfPod').value;
+  f.status = _dEl('dfTestStatus').value;
+  f.test = _dEl('dfTestSearch').value.trim();
   f.time = _dEl('dfTime').value;
   f.from = _dEl('dfFrom').value;
   f.to = _dEl('dfTo').value;
 }
 
 function dashFilterChanged() { _dashReadControls(); _dashSave(); _dashSyncControls(); loadDashboard(); }
+let _dashTestFilterTimer = null;
+function dashTestFilterChanged() {
+  clearTimeout(_dashTestFilterTimer);
+  _dashTestFilterTimer = setTimeout(() => dashFilterChanged(), 300);
+}
 
 function dashSetSource(v) {
   _dash.f.source = v;
@@ -134,6 +146,8 @@ function _dashQuery(browserAndPodOnly) {
   const f = _dash.f, q = new URLSearchParams();
   if (f.browser) q.set('browser', f.browser);
   if (f.pod) q.set('pod', f.pod);
+  if (f.status) q.set('status', f.status);
+  if (f.test) q.set('test', f.test);
   if (browserAndPodOnly) return q;
   if (f.source !== 'all') q.set('source', f.source);
   if (f.env) q.set('env', f.env);
@@ -163,6 +177,8 @@ function _renderFilters(facets) {
   if (f.env) chips.push(['env', `Environment: ${f.env}`]);
   if (f.browser) chips.push(['browser', `Browser: ${f.browser}`]);
   if (f.pod) chips.push(['pod', `Pod: ${f.pod}`]);
+  if (f.status) chips.push(['status', `Test status: ${f.status}`]);
+  if (f.test) chips.push(['test', `Test: ${f.test}`]);
   _dEl('dashChips').innerHTML = chips.map(([k, label]) =>
     `<button type="button" class="dc-chip" data-clear="${k}" title="Remove this filter">${_dEsc(label)} ✕</button>`).join('');
 }
@@ -196,6 +212,7 @@ async function loadDashboard() {
   _renderKpis(data.kpis);
   _renderPods(data.pods);
   _renderRuns(data.runs);
+  _renderTestReports(data.test_reports);
   _renderCharts(data);                                // last: the tables above never depend on Chart.js
 
   const k = data.kpis, g = data.sources.grid || {};
@@ -350,6 +367,24 @@ function dashTogglePods() {
   view.hidden = expanded;
 }
 
+function dashToggleRuns() {
+  const toggle = _dEl('dashRunToggle');
+  const view = _dEl('dashRunView');
+  const expanded = toggle.getAttribute('aria-expanded') === 'true';
+  toggle.setAttribute('aria-expanded', String(!expanded));
+  toggle.textContent = expanded ? '▶ Expand' : '▼ Collapse';
+  view.hidden = expanded;
+}
+
+function dashToggleTestReports() {
+  const toggle = _dEl('dashTestReportToggle');
+  const view = _dEl('dashTestReportView');
+  const expanded = toggle.getAttribute('aria-expanded') === 'true';
+  toggle.setAttribute('aria-expanded', String(!expanded));
+  toggle.textContent = expanded ? '▶ Expand' : '▼ Collapse';
+  view.hidden = expanded;
+}
+
 function _renderPods(pods) {
   _dEl('dashPodCount').textContent = `${pods.length} pod${pods.length === 1 ? '' : 's'}`;
   _dEl('dashPodBody').innerHTML = pods.length ? pods.map(p => {
@@ -390,6 +425,41 @@ function _renderRuns(runs) {
   }).join('') : `<tr><td colspan="${_dash.canDeleteRuns ? 12 : 11}" style="text-align:center;color:var(--text-dim);padding:30px;">
       No runs match these filters.
       ${_dash.f.time !== 'all' ? '<button class="dlink" data-widen="1">Show all time</button>' : ''}</td></tr>`;
+}
+
+function _renderTestReports(rows) {
+  _dash.testReports = Array.isArray(rows) ? rows : [];
+  const q = (_dEl('dashTestReportSearch')?.value || '').trim().toLowerCase();
+  const status = _dEl('dashTestReportStatus')?.value || '';
+  const shown = (_dash.testReports || []).filter(row =>
+    (!q || String(row.name || '').toLowerCase().includes(q)) &&
+    (!status || row.last_outcome === status)
+  );
+  _dEl('dashTestReportCount').textContent =
+    `${shown.length} test${shown.length === 1 ? '' : 's'}${shown.length !== _dash.testReports.length ? ` of ${_dash.testReports.length}` : ''}`;
+  _dEl('dashTestReportBody').innerHTML = shown.length ? shown.map(row => {
+    const browsers = row.browsers.length ? `<div class="dpills">${row.browsers.map(b =>
+      `<span class="dpill">${_dEsc(b)}</span>`).join('')}</div>` : '—';
+    const reports = row.run_reports.length ? `<div class="dc-test-report-links">${row.run_reports.slice(0, 4).map(report =>
+      `<button type="button" class="dc-test-report-link" data-report-run="${_dEsc(report.run_id)}"
+        data-report-source="${_dEsc(report.source)}" data-report-uid="${_dEsc(report.uid)}"
+        title="${_dEsc(report.source)} run ${_dEsc(report.run_id)} · ${_dEsc(report.browser || '')}">
+        ${_dEsc(report.browser || report.source)} <span class="dc-dim">· ${_dEsc(report.outcome || '')}</span>
+      </button>`).join('')}${row.run_reports.length > 4
+        ? `<span class="dc-dim">+${row.run_reports.length - 4}</span>` : ''}</div>` : '—';
+    return `<tr>
+      <td><div class="dc-test-report-name dmono" title="${_dEsc(row.name)}">${_dEsc(row.name)}</div></td>
+      <td>${_dBadge(row.last_outcome || 'unknown')}<div class="dc-dim">${_dDur(row.last_duration_s)}</div></td>
+      <td>${browsers}</td><td>${_dEsc(row.runs)}</td><td>${_dEsc(row.executions)}</td>
+      <td style="color:var(--green);">${_dEsc(row.passed)}</td>
+      <td style="color:${row.failed || row.broken ? 'var(--red)' : 'inherit'};">${_dEsc(row.failed + row.broken)}</td>
+      <td>${row.pass_rate == null ? '—' : `<span class="dbar"><i style="width:${_dEsc(row.pass_rate)}%"></i></span> ${_dEsc(row.pass_rate)}%`}</td>
+      <td title="${_dEsc(row.last_run_id)}">${_dWhen(row.last_run_ms)}<div class="dc-dim">${_dAgo(row.last_run_ms)}</div></td>
+      <td>${reports}</td>
+    </tr>`;
+  }).join('') : `<tr><td colspan="10" style="text-align:center;color:var(--text-dim);padding:26px;">
+      ${_dash.testReports.length ? 'No test reports match your search.' : 'No per-test report data in this view.'}
+    </td></tr>`;
 }
 
 // ── Drill-down: one run ───────────────────────────────────────────────────────
@@ -605,10 +675,41 @@ async function dashViewReport(runId, uid, source) {
   } catch (e) { _dashFlash(`Couldn’t open that report: ${e.message}`); return; }
   finally { if (!uid) _dashReportBusy(source, runId, false); }
   _dEl('dashReportTitle').textContent = link.title;
-  _dEl('dashReportNewTab').href = link.url;
+  _dash.shareUrl = link.share_url || link.url;
+  _dash.downloadUrl = link.download_url || '';
+  _dEl('dashReportNewTab').href = _dash.shareUrl;
+  _dEl('dashReportDownload').href = _dash.downloadUrl;
+  _dEl('dashReportDownload').style.display = _dash.downloadUrl ? '' : 'none';
+  _dEl('dashReportShareNote').textContent = link.share_expires_at
+    ? `Anyone with this link can view or download the report until ${new Date(link.share_expires_at * 1000).toLocaleString([], {
+        month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit',
+      })}.`
+    : 'Anyone with this link can view or download the report.';
   _dEl('dashReportFrame').src = link.url;
   _dashModalOpen('dashReportModal', 'dashReportClose');
 }
+
+async function dashCopyReportLink() {
+  const relative = _dash.shareUrl || '';
+  if (!relative) return;
+  const url = new URL(relative, window.location.origin).href;
+  try {
+    await navigator.clipboard.writeText(url);
+  } catch (e) {
+    const input = document.createElement('textarea');
+    input.value = url;
+    document.body.appendChild(input);
+    input.select();
+    document.execCommand('copy');
+    input.remove();
+  }
+  const button = _dEl('dashReportCopyLink');
+  const label = button.textContent;
+  button.textContent = 'Link copied';
+  setTimeout(() => { button.textContent = label; }, 1800);
+}
+
+_dEl('dashReportCopyLink')?.addEventListener('click', dashCopyReportLink);
 
 function dashCloseReport() {
   _dEl('dashReportFrame').src = 'about:blank';       // stop the report and free its memory
@@ -627,6 +728,8 @@ document.addEventListener('click', (e) => {
     _dashSave(); _dashSyncControls(); loadDashboard(); return;
   }
   if (t.closest('[data-dash-pods-toggle]')) { dashTogglePods(); return; }
+  if (t.closest('[data-dash-runs-toggle]')) { dashToggleRuns(); return; }
+  if (t.closest('[data-dash-test-reports-toggle]')) { dashToggleTestReports(); return; }
   if (t.closest('[data-widen]')) { _dash.f.time = 'all'; _dashSave(); _dashSyncControls(); loadDashboard(); return; }
   const pod = t.closest('[data-pod]');
   if (pod) { dashPickPod(pod.dataset.pod); return; }
@@ -639,6 +742,9 @@ document.addEventListener('click', (e) => {
   const row = t.closest('#dashRunBody tr[data-id]');
   if (row) dashOpenRun(row.dataset.source, row.dataset.id);
 });
+
+_dEl('dashTestReportSearch')?.addEventListener('input', () => _renderTestReports(_dash.testReports));
+_dEl('dashTestReportStatus')?.addEventListener('change', () => _renderTestReports(_dash.testReports));
 
 document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('#dashRunBody tr.dc-clickable')) {

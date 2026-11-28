@@ -1,5 +1,5 @@
 """
-Server-level secrets for Jira and Zephyr.
+Server-level secrets for Jira, Zephyr and Scheduler SMTP.
 
 Credentials are resolved from environment variables first, then from a
 server config file at /app/data/server_config.json (or ~/.amplify-qea/
@@ -15,6 +15,15 @@ Environment variables (highest priority):
   ZEPHYR_SECRET_KEY    — Zephyr for Jira Cloud secret key
   ZEPHYR_ACCOUNT_ID    — Atlassian account ID
   ZEPHYR_PROJECT_KEY   — Default Jira project key
+  SMTP_HOST            — Scheduler SMTP server
+  SMTP_PORT            — SMTP port (default 587)
+  SMTP_USERNAME        — SMTP login, optional
+  SMTP_PASSWORD        — SMTP password, optional
+  SMTP_FROM_EMAIL      — Sender email for Scheduler completion messages
+  SMTP_FROM_NAME       — Sender display name
+  SMTP_SECURITY        — none, starttls or ssl
+  SMTP_TIMEOUT         — Connection timeout in seconds
+  AMPLIFY_PUBLIC_URL   — Public base URL linked from completion emails
 
 Server config file (second priority):
   /app/data/server_config.json  (container)
@@ -30,7 +39,8 @@ Server config file (second priority):
       "account_id": "...",
       "project_key": "...",
       "verify_ssl": false
-    }
+    },
+    "smtp": { "host": "...", "from_email": "qa@company.com", "security": "starttls" }
   }
 """
 import json
@@ -94,6 +104,9 @@ ZEPHYR_SECRET_FIELDS = ("api_token", "access_key", "secret_key")
 SECRET_MASK = "•"          # the Admin Panel shows secrets as abc•••xyz; that text is never a real value
 
 
+SMTP_SECRET_FIELDS = ("password",)
+
+
 def save_zephyr_config(updates: dict) -> None:
     """Merge the Jira/Zephyr form into the saved config without losing what it didn't send.
 
@@ -116,6 +129,129 @@ def save_zephyr_config(updates: dict) -> None:
         merged[key] = value
     data["zephyr"] = merged
     save_server_config(data)
+
+
+# ── Scheduler email (server-wide SMTP) ────────────────────────────────────────
+
+def load_smtp_config() -> dict:
+    """SMTP settings for Scheduler completion messages; Admin-saved values override environment."""
+    env = os.environ.get
+    config = {
+        "host": env("SMTP_HOST", "").strip(),
+        "port": env("SMTP_PORT", "587").strip(),
+        "username": env("SMTP_USERNAME", "").strip(),
+        "password": env("SMTP_PASSWORD", "").strip(),
+        "from_email": env("SMTP_FROM_EMAIL", "").strip(),
+        "from_name": env("SMTP_FROM_NAME", "Amplify Scheduler").strip(),
+        "security": env("SMTP_SECURITY", "starttls").strip().lower(),
+        "timeout": env("SMTP_TIMEOUT", "20").strip(),
+        "public_url": env("AMPLIFY_PUBLIC_URL", "").strip().rstrip("/"),
+    }
+    saved = _load_server_file().get("smtp", {})
+    if isinstance(saved, dict):
+        config.update({key: value for key, value in saved.items() if value not in (None, "")})
+    try:
+        config["port"] = int(config.get("port") or 587)
+    except (TypeError, ValueError):
+        config["port"] = 587
+    try:
+        config["timeout"] = max(5, min(int(config.get("timeout") or 20), 120))
+    except (TypeError, ValueError):
+        config["timeout"] = 20
+    if config.get("security") not in ("none", "starttls", "ssl"):
+        config["security"] = "starttls"
+    return config
+
+
+def smtp_config_summary() -> dict:
+    config = load_smtp_config()
+    password = config.get("password") or ""
+    masked = SECRET_MASK * 8 if password else ""
+    return {
+        "host": config.get("host", ""), "port": int(config.get("port") or 587),
+        "username": config.get("username", ""), "password": masked,
+        "from_email": config.get("from_email", ""), "from_name": config.get("from_name", ""),
+        "security": config.get("security", "starttls"),
+        "timeout": int(config.get("timeout") or 20),
+        "public_url": config.get("public_url", ""),
+        "configured": bool(config.get("host") and config.get("from_email")),
+    }
+
+
+def save_smtp_config(updates: dict) -> dict:
+    """Validate and merge Scheduler SMTP settings; a masked password remains unchanged."""
+    if not isinstance(updates, dict):
+        raise ValueError("SMTP settings must be an object")
+    allowed = {
+        "host", "port", "username", "password", "from_email", "from_name",
+        "security", "timeout", "public_url",
+    }
+    unknown = set(updates) - allowed
+    if unknown:
+        raise ValueError(f"Unknown SMTP setting '{sorted(unknown)[0]}'")
+    data = _load_server_file()
+    current = data.get("smtp")
+    merged = dict(current) if isinstance(current, dict) else {}
+    text_fields = ("host", "username", "from_email", "from_name", "public_url")
+    for key in text_fields:
+        if key not in updates:
+            continue
+        value = updates[key]
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be text")
+        value = value.strip()
+        if any(c in value for c in "\r\n"):
+            raise ValueError(f"{key} contains invalid characters")
+        if key == "from_email" and value and not re.fullmatch(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+", value):
+            raise ValueError("From email must be a valid email address")
+        if key == "public_url" and value:
+            from urllib.parse import urlsplit
+            try:
+                parts = urlsplit(value)
+                parts.port
+            except ValueError:
+                raise ValueError("Public Amplify URL is not valid") from None
+            if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+                raise ValueError("Public Amplify URL must be an http(s) address without credentials")
+        if value:
+            merged[key] = value.rstrip("/") if key == "public_url" else value
+        else:
+            merged.pop(key, None)
+    if "password" in updates:
+        password = updates["password"]
+        if not isinstance(password, str):
+            raise ValueError("password must be text")
+        if SECRET_MASK not in password:
+            if password:
+                if any(c in password for c in "\r\n"):
+                    raise ValueError("SMTP password contains invalid characters")
+                merged["password"] = password
+            else:
+                merged.pop("password", None)
+    if "port" in updates:
+        try:
+            port = int(updates["port"])
+        except (TypeError, ValueError):
+            raise ValueError("SMTP port must be a number") from None
+        if not 1 <= port <= 65535:
+            raise ValueError("SMTP port must be between 1 and 65535")
+        merged["port"] = port
+    if "timeout" in updates:
+        try:
+            timeout = int(updates["timeout"])
+        except (TypeError, ValueError):
+            raise ValueError("SMTP timeout must be a number") from None
+        if not 5 <= timeout <= 120:
+            raise ValueError("SMTP timeout must be between 5 and 120 seconds")
+        merged["timeout"] = timeout
+    if "security" in updates:
+        security = updates["security"]
+        if security not in ("none", "starttls", "ssl"):
+            raise ValueError("SMTP security must be none, starttls or ssl")
+        merged["security"] = security
+    data["smtp"] = merged
+    save_server_config(data)
+    return smtp_config_summary()
 
 
 # ── Grid coordinator (server-wide) ────────────────────────────────────────────
@@ -297,6 +433,7 @@ UI_TAB_CATALOG = [
     {"key": "repository",   "label": "Repository",      "group": "main",   "default": True},
     {"key": "dashboard",    "label": "Reporting Dashboard", "group": "main", "default": True},
     {"key": "grid",         "label": "Grid",            "group": "main",   "default": True},
+    {"key": "scheduler",    "label": "Scheduler",       "group": "main",   "default": True},
     {"key": "zephyr",       "label": "Test Management", "group": "main",   "default": True},
     {"key": "testdata",     "label": "Test Data",       "group": "main",   "default": True},
     {"key": "filemanager",  "label": "File Manager (admins only)", "group": "main", "default": True},

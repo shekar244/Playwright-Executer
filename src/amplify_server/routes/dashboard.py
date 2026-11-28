@@ -6,6 +6,8 @@ Blueprint: Dashboard / Report routes
   /api/dashboard/report-link  (POST)   — signed link to view a run's HTML report in the dashboard:
                                          a local run's own report, or a Grid run's Allure report (source "grid")
   /rv/<token>/<file>                   — serves that report (signed, per-user, short-lived)
+  /shared-report/<token>/<file>        — anonymous opaque capability: view (no Amplify login)
+  /shared-report/<token>/download      — bounded ZIP of that report's safe web assets
   /api/report  /api/report/open
   /api/report/history  /api/report/history/clear
   /allure/  /allure/<path>   ← HTTP-serves the active Allure SPA directory
@@ -18,7 +20,7 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import Blueprint, jsonify, request, send_file, send_from_directory, g
+from flask import Blueprint, Response, jsonify, request, send_file, send_from_directory, g
 
 from amplify_server import consolidated, grid_data, grid_reports, report_viewer
 from amplify_server import payload_coerce as pc
@@ -265,8 +267,11 @@ def dashboard_delete_run(source, run_id):
 
 
 def _grid_report_link(run_id):
-    """Link to a Grid run's Allure report. The coordinator builds it; Amplify keeps one folder per run and
-    version (see grid_reports), so the viewer token exposes just that report."""
+    """Private viewer link plus a public capability for a Grid report.
+
+    The coordinator builds it; Amplify keeps one folder per run and version (see grid_reports), so each
+    capability exposes only that report folder.
+    """
     try:
         cached = grid_reports.fetch_report(run_id)
     except grid_reports.ReportError as exc:
@@ -275,16 +280,26 @@ def _grid_report_link(run_id):
     if report_file is None:
         return jsonify({"error": "That report is no longer on disk"}), 404
     token = report_viewer.mint(g.user.id, report_file, sandbox=True)      # untrusted content: no same-origin access
-    return jsonify({"url": f"/rv/{token}/{quote(report_file.name)}", "title": f"{run_id} · run report",
-                    "file": report_file.name})
+    shared = report_viewer.create_share(report_file, g.user.id)
+    share_base = f"/shared-report/{shared['token']}"
+    return jsonify({
+        "url": f"/rv/{token}/{quote(report_file.name)}",
+        "share_url": f"{share_base}/{quote(report_file.name)}",
+        "download_url": f"{share_base}/download",
+        "share_expires_at": shared["expires_at"],
+        "title": f"{run_id} · run report",
+        "file": report_file.name,
+    })
 
 
 @bp.route("/api/dashboard/report-link", methods=["POST"])
 @require_auth
 def dashboard_report_link():
-    """A link to view a run's HTML report (or one local test's) without leaving the dashboard.
+    """Private viewer plus anonymous share/download links for one run report (or local test).
+
     The browser names the run and test; the path comes from this user's own history (local) or from the
-    coordinator's report for that run (grid) — never from the request."""
+    coordinator's report for that run (grid) — never from the request.
+    """
     body, bad = json_object()
     if bad:
         return bad
@@ -310,7 +325,16 @@ def dashboard_report_link():
     if report_file is None:
         return jsonify({"error": "That report is no longer on disk"}), 404
     token = report_viewer.mint(g.user.id, report_file)
-    return jsonify({"url": f"/rv/{token}/{quote(report_file.name)}{anchor}", "title": title, "file": report_file.name})
+    shared = report_viewer.create_share(report_file, g.user.id)
+    share_base = f"/shared-report/{shared['token']}"
+    return jsonify({
+        "url": f"/rv/{token}/{quote(report_file.name)}{anchor}",
+        "share_url": f"{share_base}/{quote(report_file.name)}{anchor}",
+        "download_url": f"{share_base}/download",
+        "share_expires_at": shared["expires_at"],
+        "title": title,
+        "file": report_file.name,
+    })
 
 
 @bp.route("/rv/<token>/")
@@ -329,6 +353,54 @@ def serve_report_view(token: str, filepath: str = ""):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = report_viewer.SANDBOX_CSP if claims["sandbox"] else report_viewer.DEFAULT_CSP
     return response
+
+
+def _shared_headers(response, sandbox: bool) -> object:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        report_viewer.SANDBOX_CSP if sandbox else report_viewer.DEFAULT_CSP
+    )
+    return response
+
+
+@bp.route("/shared-report/<token>/download")
+def download_shared_report(token: str):
+    claims = report_viewer.resolve_share(token)
+    if claims is None:
+        return "Report not found.", 404
+    try:
+        archive = report_viewer.zip_share(claims)
+    except (OSError, RuntimeError, ValueError):
+        return "Report download is unavailable.", 404
+    name = Path(claims["entry"]).stem
+    response = send_file(
+        archive, mimetype="application/zip", as_attachment=True,
+        download_name=f"{name}-report.zip", max_age=0,
+    )
+    return _shared_headers(response, True)
+
+
+@bp.route("/shared-report/<token>/")
+@bp.route("/shared-report/<token>/<path:filepath>")
+def serve_shared_report(token: str, filepath: str = ""):
+    claims = report_viewer.resolve_share(token)
+    if claims is None:
+        return "Report not found.", 404
+    target = report_viewer.servable(claims["dir"], filepath or claims["entry"])
+    if target is None:
+        return "Report not found.", 404
+    if target.suffix.lower() in report_viewer.REPORT_EXTENSIONS and target.name == claims["entry"]:
+        try:
+            body = grid_reports.with_storage_shim(target.read_bytes())
+        except OSError:
+            return "Report not found.", 404
+        response = Response(body, mimetype="text/html; charset=utf-8")
+    else:
+        response = send_file(target, max_age=0)
+    return _shared_headers(response, True)
 
 
 @bp.route("/api/report")

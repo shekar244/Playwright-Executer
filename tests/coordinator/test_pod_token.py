@@ -27,6 +27,8 @@ POD_ENDPOINTS = {
     ("POST", "/api/runners/{runner_id}/view"),
     ("GET", "/api/code/{repo}/{sha}"),
     ("HEAD", "/api/code/{repo}/{sha}"),
+    ("GET", "/api/chunks/{chunk_id}/test-data"),
+    ("HEAD", "/api/chunks/{chunk_id}/test-data"),
 }
 FULL_ONLY_ENDPOINTS = {
     ("GET", "/api/config"),
@@ -41,6 +43,8 @@ FULL_ONLY_ENDPOINTS = {
     ("GET", "/api/pods"),
     ("GET", "/api/results/summary"),
     ("PUT", "/api/code/{repo}/{sha}"),
+    ("PUT", "/api/test-data/{reference}"),
+    ("DELETE", "/api/test-data/{reference}"),
     ("GET", "/api/runs/{run_id}/report/info"),
     ("GET", "/api/runs/{run_id}/report"),
 }
@@ -200,6 +204,8 @@ POD_CALLS = [
     ("POST", "/api/runners/w1/view", "", b'{"password": "abcdefgh"}', 400),   # the test client has no IP address
     ("GET", f"/api/code/demo/{SHA}", "", b"", 404),
     ("HEAD", f"/api/code/demo/{SHA}", "", b"", 404),
+    ("GET", "/api/chunks/nope/test-data", "", b"", 404),
+    ("HEAD", "/api/chunks/nope/test-data", "", b"", 404),
 ]
 
 

@@ -19,6 +19,7 @@ from .db import (
     SessionLocal, TestChunkRecord, TestRunRecord, RunnerRecord, _utcnow, get_db, init_db,
 )
 from .leasing import lease_next_chunk, release_chunk_row, require_lease_token
+from .pytest_args import selected_environment
 from .schemas import (
     RunRequest, TestChunk, TestResultSubmission, require_full_token,
     require_token as require_pod_or_full_token, validate_browser,
@@ -140,17 +141,21 @@ def create_run(req: RunRequest, db: Session = Depends(get_db)):
     browsers = list(dict.fromkeys(validate_browser(b) for b in req.browsers))
     tests = list(dict.fromkeys(req.tests))
     pytest_args = [a.model_dump() for a in req.pytest_args] or None
+    environment = selected_environment(pytest_args or [])
+    if req.test_data_ref and store.test_data_file(req.test_data_ref) is None:
+        raise HTTPException(status_code=422, detail="Grid test-data snapshot not found")
 
     run_id = f"run-{_utcnow():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
     run = TestRunRecord(
         run_id=run_id,
-        environment="",
+        environment=environment,
         browsers=browsers,
         tests=tests,
         chunk_size=req.chunk_size,
         requested_by=req.requested_by,
         repo=req.repo,
         sha=req.sha,
+        test_data_ref=req.test_data_ref,
         pytest_args=pytest_args,
     )
     db.add(run)
@@ -163,17 +168,19 @@ def create_run(req: RunRequest, db: Session = Depends(get_db)):
                     run_id=run_id,
                     status="pending",
                     browser=browser,
-                    environment="",
+                    environment=environment,
                     tests=chunk_tests,
                     repo=req.repo,
                     sha=req.sha,
+                    test_data_ref=req.test_data_ref,
                     pytest_args=pytest_args,
                 )
             )
     db.commit()
     return {"run_id": run_id, "chunks_queued": len(chunks) * len(browsers), "browsers": browsers,
-            "total_tests": len(tests) * len(browsers),
-            "repo": req.repo, "sha": req.sha, "pytest_args": pytest_args or []}
+            "environment": environment, "total_tests": len(tests) * len(browsers),
+            "repo": req.repo, "sha": req.sha, "has_test_data": bool(req.test_data_ref),
+            "pytest_args": pytest_args or []}
 
 
 @api.get("/runs")
@@ -252,7 +259,10 @@ def delete_run(run_id: str, db: Session = Depends(get_db)):
     )
     db.delete(run)
     db.commit()
+    reports.forget(run_id, run.repo or "shared")
     removed = store.delete_run(run_id)
+    if run.test_data_ref:
+        removed["test_data"] = store.delete_test_data(run.test_data_ref)
     return {"ok": True, "run_id": run_id, "deleted_chunks": deleted_chunks, "artifacts": removed}
 
 
@@ -291,6 +301,7 @@ def lease_chunk(runner_id: str, browser: str = DEFAULT_BROWSER, lease_tokens: bo
         "browser": row.browser,
         "repo": row.repo,
         "sha": row.sha,
+        "has_test_data": bool(row.test_data_ref),
         "pytest_args": row.pytest_args or [],
     }
     if row.lease_token is not None:  # the only response that ever carries it; absent for old runners
@@ -424,6 +435,42 @@ def get_summary(db: Session = Depends(get_db)):
 
 
 # --- Code snapshots ----------------------------------------------------------------
+@api.put("/test-data/{reference}")
+async def put_test_data(reference: str, request: Request,
+                        x_content_sha256: Optional[str] = Header(default=None)):
+    state, size = await store.put_test_data(
+        reference, x_content_sha256, request.stream(), request.headers.get("content-length")
+    )
+    if state == "exists":
+        return {"status": "exists"}
+    return JSONResponse({"status": "stored", "bytes": size}, status_code=201)
+
+
+@api.delete("/test-data/{reference}")
+def delete_test_data(reference: str):
+    if not store.delete_test_data(reference):
+        raise HTTPException(status_code=404, detail="Grid test-data snapshot not found")
+    return {"status": "deleted", "reference": reference}
+
+
+@pod_api.api_route("/chunks/{chunk_id}/test-data", methods=["GET", "HEAD"])
+def get_chunk_test_data(chunk_id: str, x_lease_token: Optional[str] = Header(default=None),
+                        db: Session = Depends(get_db)):
+    chunk = db.get(TestChunkRecord, chunk_id)
+    if chunk is None:
+        raise HTTPException(status_code=404, detail="Chunk ID not found")
+    require_lease_token(chunk.lease_token, x_lease_token)
+    if chunk.status != "running":
+        raise HTTPException(status_code=409, detail="Chunk is not running")
+    if not chunk.test_data_ref:
+        raise HTTPException(status_code=404, detail="Grid test-data snapshot not attached")
+    found = store.test_data_file(chunk.test_data_ref)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Grid test-data snapshot not found")
+    path, checksum = found
+    return FileResponse(path, media_type="application/gzip", headers={"X-Content-SHA256": checksum})
+
+
 @api.put("/code/{repo}/{sha}")
 async def put_code(repo: str, sha: str, request: Request,
                    x_content_sha256: Optional[str] = Header(default=None)):
@@ -475,9 +522,12 @@ def report_info(run_id: str, db: Session = Depends(get_db)):
 
 
 @api.get("/runs/{run_id}/report")
-async def get_report(run_id: str, request: Request):
+async def get_report(run_id: str, request: Request, db: Session = Depends(get_db)):
     """Single-file Allure 3 report for the run, generated on demand and cached."""
-    report = await reports.render(run_id, request.headers.get("if-none-match"))
+    run = db.get(TestRunRecord, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    report = await reports.render(run_id, request.headers.get("if-none-match"), run.repo or "shared")
     headers = {"ETag": f'"{report.key}"', "Cache-Control": "no-store"}
     if report.path is None:
         return Response(status_code=304, headers=headers)

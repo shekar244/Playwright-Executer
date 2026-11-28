@@ -1,25 +1,31 @@
 """
 Blueprint: Test Data routes
-  GET    /api/testdata/tree   - list folders and files in the active cloned repo
-  POST   /api/testdata/upload - upload files to a chosen repo folder
-  DELETE /api/testdata/file   - delete a file from the active cloned repo
+  GET    /api/testdata/tree   - list folders and files in the repo or the user's Grid data folder
+  POST   /api/testdata/upload - upload files to the selected space/folder
+  DELETE /api/testdata/file   - delete a file from the selected space/folder
 """
 from __future__ import annotations
 
 import os
-import shutil
+import stat
 import tempfile
 from pathlib import Path
 
 from flask import Blueprint, g, jsonify, request
 
 from amplify_server.auth_utils import require_auth
+from amplify_server.grid_test_data import RUNNER_PATH as RUNNER_GRID_TEST_DATA_PATH
 from amplify_server.models.user import ActivityLog
 from amplify_server.request_body import json_object
-from amplify_server.storage import get_user_workspace_dir
+from amplify_server.storage import get_user_grid_test_data_dir, get_user_workspace_dir
 from amplify_server.user_config_reader import UserConfigReader
 
 bp = Blueprint("testdata", __name__)
+REPO_SPACE = "repo"
+GRID_SPACE = "grid"
+MAX_FILE_BYTES = 100 * 1024 * 1024
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+_COPY_BLOCK = 1024 * 1024
 
 
 def _active_repo(user_id: int) -> tuple[Path | None, str | None]:
@@ -45,59 +51,116 @@ def _active_repo(user_id: int) -> tuple[Path | None, str | None]:
     return repo, None
 
 
-def _folder_path(repo: Path, raw: str) -> tuple[Path | None, str | None]:
+def _root_for(user_id: int, raw_space: str) -> tuple[Path | None, str | None, str | None]:
+    if raw_space == GRID_SPACE:
+        try:
+            return get_user_grid_test_data_dir(user_id), GRID_SPACE, None
+        except OSError:
+            return None, None, "Grid test data folder is unavailable"
+    if raw_space != REPO_SPACE:
+        return None, None, "Unknown Test Data space"
+    repo, error = _active_repo(user_id)
+    return repo, REPO_SPACE, error
+
+
+def _space(raw) -> str:
+    value = str(raw or REPO_SPACE).strip().lower()
+    return value if value in (REPO_SPACE, GRID_SPACE) else ""
+
+
+def _folder_path(root: Path, raw: str, *, repository: bool) -> tuple[Path | None, str | None]:
     raw = (raw or "").strip().replace("\\", "/")
     if raw in ("", "."):
-        target = repo
+        target = root
     else:
         if raw.startswith("/") or ".." in raw.split("/"):
             return None, "Invalid folder"
-        target = (repo / raw).resolve()
+        target = root.joinpath(*[part for part in raw.split("/") if part])
+        current = root
+        for part in raw.split("/"):
+            if not part or part == ".":
+                continue
+            current /= part
+            if current.is_symlink():
+                return None, "Symbolic-link folders are not available as Test Data"
+        try:
+            target = target.resolve()
+        except (OSError, RuntimeError):
+            return None, "Invalid folder"
 
     try:
-        target.relative_to(repo)
+        target.relative_to(root)
     except ValueError:
-        return None, "Folder is outside the repository"
-    if target == repo / ".git" or str(target).startswith(str(repo / ".git") + os.sep):
+        return None, "Folder is outside the selected Test Data space"
+    if repository and (target == root / ".git" or str(target).startswith(str(root / ".git") + os.sep)):
         return None, ".git is not available as Test Data"
     if not target.is_dir():
         return None, "Folder not found"
     return target, None
 
 
-def _relative_folder(repo: Path, folder: Path) -> str:
-    return "." if folder == repo else folder.relative_to(repo).as_posix()
+def _relative_folder(root: Path, folder: Path) -> str:
+    return "." if folder == root else folder.relative_to(root).as_posix()
 
 
 def _safe_filename(raw: str) -> str | None:
-    name = Path(str(raw).replace("\\", "/")).name
-    if not name or name in (".", ".."):
+    value = str(raw)
+    name = Path(value.replace("\\", "/")).name
+    if not name or name in (".", "..") or len(name) > 255 \
+            or any(ord(c) < 32 or ord(c) == 127 for c in name):
         return None
     return name
+
+
+def _folders(root: Path, *, repository: bool) -> list[dict]:
+    found = [{"name": ".", "path": "."}]
+    for base, dirs, _files in os.walk(root, topdown=True, followlinks=False):
+        dirs[:] = sorted(
+            name for name in dirs
+            if not (Path(base) / name).is_symlink()
+            and not (repository and ".git" == name)
+        )
+        for name in dirs:
+            path = Path(base) / name
+            found.append({
+                "name": path.relative_to(root).as_posix(),
+                "path": path.relative_to(root).as_posix(),
+            })
+    return sorted(found, key=lambda entry: (entry["path"] != ".", entry["path"].lower()))
+
+
+def _regular_size(path: Path) -> int:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return 0
+    return info.st_size
+
+
+def _total_bytes(root: Path) -> int:
+    total = 0
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = [name for name in dirs if not (Path(base) / name).is_symlink()]
+        for name in files:
+            total += _regular_size(Path(base) / name)
+            if total > MAX_TOTAL_BYTES:
+                break
+        if total > MAX_TOTAL_BYTES:
+            break
+    return total
 
 
 @bp.route("/api/testdata/tree")
 @require_auth
 def testdata_tree():
-    repo, error = _active_repo(g.user.id)
+    space = _space(request.args.get("space"))
+    if not space:
+        return jsonify({"error": "Unknown Test Data space"}), 400
+    root, space, error = _root_for(g.user.id, space)
     if error:
         return jsonify({"error": error}), 400
 
-    folders = [{"name": ".", "path": "."}]
-    for child in sorted(repo.rglob("*"), key=lambda p: p.as_posix().lower()):
-        if ".git" in child.parts or not child.is_dir():
-            continue
-        try:
-            child.resolve().relative_to(repo)
-        except (ValueError, RuntimeError, OSError):
-            continue
-        folders.append({
-            "name": child.relative_to(repo).as_posix(),
-            "path": child.relative_to(repo).as_posix(),
-        })
-
     folder_raw = request.args.get("folder", ".").strip()
-    folder, error = _folder_path(repo, folder_raw)
+    folder, error = _folder_path(root, folder_raw, repository=space == REPO_SPACE)
     if error:
         return jsonify({"error": error}), 400
 
@@ -105,17 +168,21 @@ def testdata_tree():
     for child in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
         if not child.is_file() or child.is_symlink():
             continue
-        stat = child.stat()
+        info = child.stat()
         files.append({
             "name": child.name,
-            "size": stat.st_size,
-            "modified": int(stat.st_mtime),
+            "size": info.st_size,
+            "modified": int(info.st_mtime),
         })
 
     return jsonify({
-        "repo": repo.name,
-        "folder": _relative_folder(repo, folder),
-        "folders": folders,
+        "space": space,
+        "repo": root.name if space == REPO_SPACE else "grid_test_data",
+        "label": "Repository root" if space == REPO_SPACE else "Grid test data",
+        "runner_path": RUNNER_GRID_TEST_DATA_PATH if space == GRID_SPACE else None,
+        "server_path": str(folder),
+        "folder": _relative_folder(root, folder),
+        "folders": _folders(root, repository=space == REPO_SPACE),
         "files": files,
     })
 
@@ -123,11 +190,14 @@ def testdata_tree():
 @bp.route("/api/testdata/upload", methods=["POST"])
 @require_auth
 def testdata_upload():
-    repo, error = _active_repo(g.user.id)
+    space = _space(request.form.get("space"))
+    if not space:
+        return jsonify({"error": "Unknown Test Data space"}), 400
+    root, space, error = _root_for(g.user.id, space)
     if error:
         return jsonify({"error": error}), 400
 
-    folder, error = _folder_path(repo, request.form.get("folder", "."))
+    folder, error = _folder_path(root, request.form.get("folder", "."), repository=space == REPO_SPACE)
     if error:
         return jsonify({"error": error}), 400
 
@@ -150,20 +220,35 @@ def testdata_upload():
         try:
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as temp:
                 temp_path = Path(temp.name)
-                shutil.copyfileobj(storage.stream, temp)
+                written = 0
+                while True:
+                    block = storage.stream.read(_COPY_BLOCK)
+                    if not block:
+                        break
+                    written += len(block)
+                    if written > MAX_FILE_BYTES:
+                        raise OSError("file limit exceeded")
+                    temp.write(block)
+            current = destination.stat().st_size if existed else 0
+            if _total_bytes(root) - current + written > MAX_TOTAL_BYTES:
+                raise OSError("space limit exceeded")
             os.replace(temp_path, destination)
         except OSError as exc:
             if temp_path:
                 temp_path.unlink(missing_ok=True)
-            return jsonify({"error": f"Could not upload {name}: {exc}"}), 500
+            if "limit exceeded" in str(exc):
+                limit = "100 MiB per file" if "file limit" in str(exc) else "1 GiB total"
+                return jsonify({"error": f"Test Data upload exceeds the {limit} limit"}), 413
+            return jsonify({"error": f"Could not upload {name}"}), 500
 
-        record = destination.relative_to(repo).as_posix()
+        record = destination.relative_to(root).as_posix()
         (replaced if existed else uploaded).append(record)
 
     ActivityLog.record(
         g.user.id,
         "testdata_upload",
-        f"Uploaded {len(uploaded)} file(s); replaced {len(replaced)} file(s)",
+        f"Uploaded {len(uploaded)} file(s); replaced {len(replaced)} file(s) in "
+        f"{'Grid test data' if space == GRID_SPACE else 'the repository'}",
         request.remote_addr,
     )
     return jsonify({
@@ -180,11 +265,14 @@ def testdata_delete():
     if error:
         return error
 
-    repo, error = _active_repo(g.user.id)
+    space = _space(body.get("space"))
+    if not space:
+        return jsonify({"error": "Unknown Test Data space"}), 400
+    root, space, error = _root_for(g.user.id, space)
     if error:
         return jsonify({"error": error}), 400
 
-    folder, error = _folder_path(repo, str(body.get("folder", "")).strip())
+    folder, error = _folder_path(root, str(body.get("folder", "")).strip(), repository=space == REPO_SPACE)
     if error:
         return jsonify({"error": error}), 400
     name = _safe_filename(str(body.get("name", "")).strip())
@@ -196,9 +284,9 @@ def testdata_delete():
         return jsonify({"error": "Symbolic links cannot be deleted"}), 400
     destination = raw_destination.resolve()
     try:
-        destination.relative_to(repo)
+        destination.relative_to(root)
     except ValueError:
-        return jsonify({"error": "File is outside the repository"}), 400
+        return jsonify({"error": "File is outside the selected Test Data space"}), 400
     if destination.is_symlink() or not destination.is_file():
         return jsonify({"error": "File not found"}), 404
 
@@ -210,7 +298,8 @@ def testdata_delete():
     ActivityLog.record(
         g.user.id,
         "testdata_delete",
-        f"Deleted {destination.relative_to(repo).as_posix()}",
+        f"Deleted {destination.relative_to(root).as_posix()} from "
+        f"{'Grid test data' if space == GRID_SPACE else 'the repository'}",
         request.remote_addr,
     )
-    return jsonify({"ok": True, "deleted": destination.relative_to(repo).as_posix()})
+    return jsonify({"ok": True, "deleted": destination.relative_to(root).as_posix()})

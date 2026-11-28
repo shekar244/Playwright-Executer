@@ -38,11 +38,15 @@ def test_safe_name_never_escapes():
 
 def test_settings_defaults_overrides_and_errors():
     d = Settings.from_env({})
-    assert (d.code_dir, d.allure_dir, d.report_dir) == (Path("/data/code"), Path("/data/allure"), Path("/data/reports"))
+    assert (d.code_dir, d.test_data_dir, d.allure_dir, d.report_dir) == (
+        Path("/data/code"), Path("/data/test-data"), Path("/data/allure"), Path("/data/reports")
+    )
     assert (d.max_code_bytes, d.max_allure_bytes, d.max_allure_unpacked_bytes, d.max_allure_files) == \
         (104857600, 52428800, 524288000, 20000)
+    assert (d.max_test_data_bytes, d.max_test_data_unpacked_bytes, d.max_test_data_files) == \
+        (104857600, 1073741824, 100000)
     assert (d.allure3_bin, d.report_timeout_seconds, d.report_concurrency) == ("allure", 120, 1)
-    assert (d.code_retention_days, d.allure_retention_days) == (30, 14)
+    assert (d.code_retention_days, d.test_data_retention_days, d.allure_retention_days) == (30, 30, 14)
     s = Settings.from_env({"CODE_DIR": "/x/c", "MAX_CODE_BYTES": "5", "ALLURE3_BIN": " npx ", "REPORT_CONCURRENCY": "3"})
     assert (s.code_dir, s.max_code_bytes, s.allure3_bin, s.report_concurrency) == (Path("/x/c"), 5, "npx", 3)
     for bad in ({"MAX_CODE_BYTES": "lots"}, {"REPORT_TIMEOUT_SECONDS": "0"}, {"CODE_RETENTION_DAYS": "-1"}):
@@ -244,29 +248,31 @@ def test_retention_deletes_only_old_data(store, settings):
     code_old = age(write(settings.code_dir / "app" / ("1" * 40 + ".tar.gz"), b"o"), 31)
     code_young = age(write(settings.code_dir / "app" / ("2" * 40 + ".tar.gz"), b"y"), 29.5)
     code_stale_dir = age(write(settings.code_dir / "gone" / ("3" * 40 + ".tar.gz"), b"o"), 90)
+    test_data_old = age(write(settings.test_data_dir / ("a" * 32 + ".tar.gz"), b"d"), 31)
     allure_old = age(write(settings.allure_dir / "run-a" / "c1.tar.gz", b"o"), 15)
     allure_young = age(write(settings.allure_dir / "run-a" / "c2.tar.gz", b"y"), 13.5)
     allure_stale_dir = age(write(settings.allure_dir / "run-b" / "c1.tar.gz", b"o"), 20)
     report_old = age(write(settings.report_dir / "run-a" / ("k" * 64 + ".html"), b"o"), 15)
     report_young = age(write(settings.report_dir / "run-a" / ("j" * 64 + ".html"), b"y"), 1)
+    history = age(write(settings.report_dir / "history" / "repo" / "allure3-history.jsonl", b"{}\n"), 90)
     work_old = age(write(settings.report_dir / ".work" / "gen-old" / "x", b"o"), 2)
     age(settings.report_dir / ".work" / "gen-old", 2)
     work_new = write(settings.report_dir / ".work" / "gen-new" / "x", b"y")
 
     removed = store.purge_expired()
 
-    assert removed == {"code": 2, "allure": 2, "reports": 1}
-    for gone in (code_old, code_stale_dir, allure_old, allure_stale_dir, report_old, work_old):
+    assert removed == {"code": 2, "test_data": 1, "allure": 2, "reports": 1}
+    for gone in (code_old, code_stale_dir, test_data_old, allure_old, allure_stale_dir, report_old, work_old):
         assert not gone.exists(), gone
-    for kept in (code_young, allure_young, report_young, work_new):
+    for kept in (code_young, allure_young, report_young, history, work_new):
         assert kept.is_file(), kept
     assert not code_stale_dir.parent.exists() and not allure_stale_dir.parent.exists()  # empty dirs go too
     assert (settings.report_dir / ".work").is_dir()
-    assert store.purge_expired() == {"code": 0, "allure": 0, "reports": 0}
+    assert store.purge_expired() == {"code": 0, "test_data": 0, "allure": 0, "reports": 0}
 
 
 def test_retention_on_missing_directories_is_a_noop(store):
-    assert store.purge_expired() == {"code": 0, "allure": 0, "reports": 0}
+    assert store.purge_expired() == {"code": 0, "test_data": 0, "allure": 0, "reports": 0}
 
 
 def test_retention_keeps_everything_when_nothing_is_older_than_the_limit(store, settings):

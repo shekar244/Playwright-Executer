@@ -24,8 +24,8 @@ class RecordingSession:
 
 def test_config_lists_the_features_clients_can_probe(coordinator):
     features = coordinator.get_config()["features"]
-    assert features == ["code-delivery", "allure-reports", "lease-tokens", "pod-token", "live-view", "pytest-args",
-                        "delete-runs"]
+    assert features == ["code-delivery", "allure-reports", "allure-history", "lease-tokens", "pod-token",
+                        "live-view", "pytest-args", "delete-runs", "test-data-delivery"]
     assert isinstance(features, list) and all(isinstance(f, str) for f in features)
 
 
@@ -40,16 +40,20 @@ def test_config_keeps_its_existing_keys_and_hands_out_a_copy(coordinator):
 
 def test_create_run_echoes_repo_and_sha_and_stores_them(coordinator):
     db = RecordingSession()
-    request = RunRequest(tests=["tests/test_a.py", "tests/test_b.py"], repo="demo-repo", sha=SHA, browsers=["chrome"])
+    request = RunRequest(tests=["tests/test_a.py", "tests/test_b.py"], repo="demo-repo", sha=SHA,
+                         browsers=["chrome"],
+                         pytest_args=[{"flag": "--env", "value": "qa3"}])
 
     response = coordinator.create_run(request, db)
 
     assert response["repo"] == "demo-repo" and response["sha"] == SHA
+    assert response["environment"] == "qa3"
     assert response["chunks_queued"] == 1 and response["total_tests"] == 2 and response["browsers"] == ["chrome"]
     assert response["run_id"].startswith("run-") and db.commits == 1
     run = next(r for r in db.added if isinstance(r, TestRunRecord))
     chunks = [r for r in db.added if isinstance(r, TestChunkRecord)]
     assert (run.repo, run.sha) == ("demo-repo", SHA)
+    assert run.environment == "qa3" and all(c.environment == "qa3" for c in chunks)
     assert [(c.repo, c.sha) for c in chunks] == [("demo-repo", SHA)]
 
 
@@ -57,3 +61,4 @@ def test_create_run_without_a_code_reference_answers_null_not_a_missing_key(coor
     response = coordinator.create_run(RunRequest(tests=["tests/test_a.py"]), RecordingSession())
     assert "repo" in response and "sha" in response
     assert response["repo"] is None and response["sha"] is None
+    assert response["environment"] == ""

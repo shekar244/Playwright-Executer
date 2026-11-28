@@ -1,0 +1,196 @@
+"""SMTP composition and recipient validation for Scheduler completion emails."""
+import pytest
+
+from amplify_server import scheduler_email as email
+
+
+def message_config(monkeypatch):
+    config = {
+        "host": "smtp.example.com", "port": 587, "username": "mailer", "password": "secret",
+        "from_email": "qa@example.com", "from_name": "QA Automation", "security": "starttls",
+        "timeout": 20, "public_url": "https://amplify.example.com",
+    }
+    monkeypatch.setattr(email, "load_smtp_config", lambda: dict(config))
+    return config
+
+
+def test_the_completion_message_contains_run_status_totals_and_public_link(monkeypatch):
+    message_config(monkeypatch)
+    job = {"name": "Weekday smoke"}
+    execution = {
+        "run_id": "run-123", "status": "failed", "run_status": "completed",
+        "outcome": "failed", "error": None,
+        "report_url": "https://amplify.example.com/shared-report/token/report.html",
+        "download_url": "https://amplify.example.com/shared-report/token/download",
+    }
+    run = {
+        "status": "completed", "outcome": "failed", "environment": "qa3",
+        "browsers": ["chromium", "firefox"], "tests": ["tests/test_login.py::test_login"],
+        "passed": 8, "failed": 2, "skipped": 1, "chunks": {"completed": 3, "total": 3},
+        "chunk_details": [{
+            "browser": "chromium",
+            "results": [{"test_results": [
+                {"nodeid": "tests/test_login.py::test_login", "outcome": "passed"},
+                {"nodeid": "tests/test_checkout.py::test_checkout", "outcome": "failed"},
+            ]}],
+        }],
+    }
+
+    message = email.completion_message(job, execution, run, ["one@example.com", "two@example.com"])
+
+    body = message.get_body(preferencelist=("plain",)).get_content()
+    assert message["Subject"] == "[Amplify Scheduler] Weekday smoke: FAILED"
+    assert "run-123" in body and "Passed: 8" in body and "Failed: 2" in body
+    assert "Environment: qa3" in body and "Browser(s): chromium, firefox" in body
+    assert "Test cases (2):" in body and "- tests/test_checkout.py::test_checkout" in body
+    assert "https://amplify.example.com/" in body
+    assert "View report: https://amplify.example.com/shared-report/token/report.html" in body
+    assert "Download report: https://amplify.example.com/shared-report/token/download" in body
+    assert message["To"] == "one@example.com, two@example.com"
+    html = message.get_body(preferencelist=("html",)).get_content()
+    assert '<td style="padding:0 5px;">' in html
+    assert ">View report<" not in html
+    assert "View report" in html and "Download ZIP" in html
+    assert "<h1" in html and ">Weekday smoke</h1>" in html
+    assert "https://amplify.example.com/shared-report/token/report.html" in html
+    assert "PASSED" not in html
+    assert "FAILED" in html
+    assert "qa3" in html and "chromium, firefox" in html
+    assert "tests/test_login.py::test_login" in html
+    assert "Test cases" in html
+    assert "Report links are read-only and expire after seven days." in html
+
+
+def test_email_report_title_is_configurable_per_schedule(monkeypatch):
+    message_config(monkeypatch)
+    job = {
+        "name": "Nightly smoke",
+        "notifications": {"email": {"report_name": "Retail regression report"}},
+    }
+
+    message = email.completion_message(
+        job, {"run_id": "r1", "outcome": "passed"},
+        {"status": "completed", "environment": "prod", "browsers": ["webkit"], "tests": ["tests/a.py::test_a"],
+         "chunks": {}}, ["one@example.com"],
+    )
+
+    assert message["Subject"] == "[Amplify Scheduler] Retail regression report: PASSED"
+    plain = message.get_body(preferencelist=("plain",)).get_content()
+    html = message.get_body(preferencelist=("html",)).get_content()
+    assert "Report: Retail regression report" in plain and "Schedule: Nightly smoke" in plain
+    assert ">Retail regression report</h1>" in html
+    assert "tests/a.py::test_a" in html
+
+
+def test_html_completion_message_escapes_user_and_untrusted_run_text(monkeypatch):
+    message_config(monkeypatch)
+    job = {"name": "<Weekend & Smoke>"}
+    execution = {
+        "run_id": "</td><script>alert(1)</script>",
+        "outcome": "failed",
+        "finished_at": "not-a-date",
+        "error": "<img src=x onerror=alert(1)>",
+        "report_url": "javascript:alert(1)",
+    }
+    run = {
+        "status": "</td><b>bad</b>", "environment": "<script>env</script>",
+        "browsers": ["<img src=x>"], "tests": ["<b>tests/a.py</b>"],
+        "passed": {"hostile": True}, "failed": "9", "skipped": float("nan"),
+        "chunks": {"completed": [], "total": -3},
+    }
+
+    message = email.completion_message(job, execution, run, ["one@example.com"])
+    html = message.get_body(preferencelist=("html",)).get_content()
+
+    assert "&lt;Weekend &amp; Smoke&gt;" in html
+    assert "&lt;/td&gt;&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html
+    assert "<script>" not in html and "<img src=x" not in html
+    assert "javascript:" not in html
+    assert "&lt;script&gt;env&lt;/script&gt;" in html
+    assert "&lt;img src=x&gt;" in html
+    assert "&lt;b&gt;tests/a.py&lt;/b&gt;" in html
+    assert ">9</td>" in html and ">0</td>" in html
+    assert "Pass rate" in html
+
+
+def test_html_completion_message_bounds_large_test_lists(monkeypatch):
+    message_config(monkeypatch)
+    tests = [f"tests/example.py::test_case_{index:03d}" for index in range(email.MAX_EMAIL_TEST_CASES + 7)]
+
+    message = email.completion_message(
+        {"name": "Large suite"}, {"outcome": "passed", "run_id": "r2"},
+        {"tests": tests, "chunks": {}}, ["one@example.com"],
+    )
+    html = message.get_body(preferencelist=("html",)).get_content()
+    plain = message.get_body(preferencelist=("plain",)).get_content()
+
+    assert "Test cases" in html and f"({len(tests)})" in html
+    assert f"Showing the first {email.MAX_EMAIL_TEST_CASES} of {len(tests)} test cases." in html
+    assert tests[email.MAX_EMAIL_TEST_CASES - 1] in html
+    assert tests[email.MAX_EMAIL_TEST_CASES] not in html
+    assert "open the report for the complete list." in plain.lower()
+
+
+@pytest.mark.parametrize("values, why", [
+    ("not-a-list", "list"),
+    (["bad"], "Invalid"),
+    (["one@example.com\nBcc: victim@example.com"], "Invalid"),
+    ([f"user{i}@example.com" for i in range(51)], "50"),
+])
+def test_invalid_recipient_lists_are_refused(values, why):
+    with pytest.raises(ValueError, match=why):
+        email.normalize_recipients(values)
+
+
+def test_recipient_lists_are_trimmed_deduplicated_and_preserve_order():
+    assert email.normalize_recipients(
+        [" one@example.com ", "ONE@example.com", "two@example.com"]
+    ) == ["one@example.com", "two@example.com"]
+
+
+def test_smtp_without_a_host_fails_explicitly(monkeypatch):
+    monkeypatch.setattr(email, "load_smtp_config",
+                        lambda: {"host": "", "from_email": "qa@example.com"})
+    with pytest.raises(email.SchedulerEmailError, match="not configured"):
+        email.completion_message({"name": "Nightly"}, {}, {}, ["one@example.com"])
+
+
+def test_delivery_uses_starttls_and_auth(monkeypatch):
+    message_config(monkeypatch)
+    calls = []
+
+    class SMTP:
+        def __init__(self, host, port, timeout):
+            calls.append(("connect", host, port, timeout))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def ehlo(self):
+            calls.append(("ehlo",))
+
+        def starttls(self, context):
+            calls.append(("starttls", context is not None))
+
+        def login(self, username, password):
+            calls.append(("login", username, password))
+
+        def send_message(self, message):
+            calls.append(("send", message["Subject"]))
+
+    monkeypatch.setattr(email.smtplib, "SMTP", SMTP)
+    message = email.completion_message(
+        {"name": "Smoke"}, {"outcome": "passed", "run_id": "r1"},
+        {"outcome": "passed", "status": "completed", "chunks": {}}, ["one@example.com"],
+    )
+
+    email.send_message(message)
+
+    assert ("connect", "smtp.example.com", 587, 20) in calls
+    assert ("starttls", True) in calls
+    assert ("login", "mailer", "secret") in calls
+    assert any(call[0] == "send" for call in calls)

@@ -81,7 +81,8 @@ RUN mkdir -p /code /tmp/grid-work && \
 # /app (the runner, the gridtest plugins, the baked tests) is root-owned and NOT writable by that uid:
 # pytest runs as the same uid with /app/src on PYTHONPATH and the runner itself runs with /app first
 # on sys.path, so a writable /app would let test code replace code the runner and later chunks import.
-# The runner never writes there; it writes only to HOME and GRID_WORK_DIR (/tmp/grid-work) above.
+# The runner never writes there; it writes to HOME, GRID_WORK_DIR (/tmp/grid-work) and the per-chunk path below.
+# Per-run Grid test-data archives are extracted for one chunk at /tmp/grid_test_data, then removed.
 # Known limit: GRID_API_TOKEN stays readable by test code in this container (/proc/<runner pid>/environ);
 # the runner only removes it from the pytest process's environment. Hiding it takes a second container.
 # So limit what it is worth: give pods the POD-ONLY token (the coordinator's POD_API_TOKEN, key pod-api-token

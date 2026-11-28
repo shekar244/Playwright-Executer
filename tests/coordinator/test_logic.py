@@ -50,6 +50,12 @@ def test_run_request_code_reference_is_both_or_neither():
             RunRequest(tests=["t.py"], **bad)
 
 
+@pytest.mark.parametrize("reference", ["", "a" * 31, "a" * 33, "A" * 32, "../data"])
+def test_run_request_refuses_an_invalid_test_data_reference(reference):
+    with pytest.raises(ValidationError):
+        RunRequest(tests=["t.py"], test_data_ref=reference)
+
+
 def test_browser_validation_has_no_environment_dependency():
     assert validate_browser("Firefox") == "firefox"
     with pytest.raises(HTTPException) as exc:

@@ -25,10 +25,10 @@ COPY src/coordinator/ /app/src/coordinator/
 ENV PYTHONPATH=/app/src
 
 # Non-root user, group 0 (works with Kubernetes runAsUser and OpenShift's restricted SCC arbitrary UID).
-# /data holds code snapshots, raw Allure results and cached reports (mount a volume here);
+# /data holds code snapshots, Grid test-data snapshots, raw Allure results and cached reports (mount a volume here);
 # group 0 owns it with g=u so an arbitrary UID in group 0 can write.
 RUN useradd -u 1001 -g 0 -ms /bin/bash appuser && \
-    mkdir -p /data/code /data/allure /data/reports && \
+    mkdir -p /data/code /data/test-data /data/allure /data/reports && \
     chown -R 1001:0 /app /data && chmod -R g=u /app /data
 # Cap the Node heap used by report generation; keep the container memory limit above this.
 ENV NODE_OPTIONS=--max-old-space-size=1024

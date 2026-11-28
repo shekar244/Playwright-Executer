@@ -30,6 +30,7 @@ from amplify_server.server_secrets import (
     save_grid_config, save_insights_options, save_ui_tabs,
 )
 from amplify_server.storage import get_user_workspace_dir
+from amplify_server.request_body import json_object
 
 bp = Blueprint("admin", __name__)
 
@@ -154,19 +155,32 @@ def get_activity():
 @bp.route("/api/admin/server-config", methods=["GET", "POST"])
 @require_admin
 def server_config():
-    """View or update server-level secrets (Jira/Zephyr credentials)."""
-    from amplify_server.server_secrets import load_zephyr_config, save_zephyr_config
+    """View or update server-level secrets (Jira/Zephyr and Scheduler SMTP)."""
+    from amplify_server.server_secrets import (
+        load_zephyr_config, save_zephyr_config, save_smtp_config, smtp_config_summary,
+    )
     if request.method == "POST":
-        body = request.json or {}
-        updates = body.get("zephyr", body)
-        if not isinstance(updates, dict):
+        body, bad = json_object()
+        if bad:
+            return bad
+        if not isinstance(body, dict):
+            return jsonify({"error": "The request body must be an object"}), 400
+        zephyr = body.get("zephyr") if "zephyr" in body or "smtp" in body else body
+        smtp = body.get("smtp") if "smtp" in body else None
+        if zephyr is not None and not isinstance(zephyr, dict):
             return jsonify({"error": "zephyr must be an object"}), 400
         try:
-            save_zephyr_config(updates)
+            if zephyr is not None:
+                save_zephyr_config(zephyr)
+            if smtp is not None:
+                save_smtp_config(smtp)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
         except OSError as exc:
             return jsonify({"error": str(exc)}), 500
         ActivityLog.record(g.user.id, "admin_update_secrets",
-                           "Updated server Jira/Zephyr config", request.remote_addr)
+                           "Updated server config (Jira/Zephyr" + (" and SMTP)" if smtp is not None else ")"),
+                           request.remote_addr)
         return jsonify({"ok": True})
 
     cfg = load_zephyr_config()
@@ -174,7 +188,7 @@ def server_config():
         val = cfg.get(key, "")
         if val and len(val) > 6:
             cfg[key] = val[:3] + "•" * (len(val) - 6) + val[-3:]
-    return jsonify({"zephyr": cfg})
+    return jsonify({"zephyr": cfg, "smtp": smtp_config_summary()})
 
 
 @bp.route("/api/admin/grid", methods=["GET", "POST"])

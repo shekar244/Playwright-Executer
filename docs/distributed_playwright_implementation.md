@@ -668,10 +668,20 @@ A run can carry the code it tests and yields one Allure 3 report. The coordinato
 
 **Flow**
 
-1. The client (Amplify) makes an immutable snapshot of a repo at a commit available, then creates the run with `repo` + `sha` (`POST /api/runs`, both or neither, else 422; the response echoes `repo` and `sha`, null when absent). Before packaging, the client checks that `GET /api/config` lists `code-delivery` under `features` (the others are `allure-reports`, `lease-tokens` and `pod-token`), so an older coordinator is detected instead of silently ignoring `repo`/`sha`. Delivery is either a directory `<GRID_CODE_ROOT>/<repo>/<sha>/` on a shared read-only volume, or a gzip tarball (git archive layout) uploaded with `PUT /api/code/{repo}/{sha}`.
-2. `GET /api/runner/lease` returns `repo` and `sha` (null when the run has none). The runner runs the leased tests from the snapshot (volume first, else `GET /api/code/{repo}/{sha}`); no git, no pip on pods.
+1. The client (Amplify) makes an immutable snapshot of a repo at a commit available, then creates the run with `repo` + `sha` (`POST /api/runs`, both or neither, else 422; the response echoes `repo` and `sha`, null when absent). Before packaging, the client checks that `GET /api/config` lists `code-delivery` under `features` (other capabilities include `allure-reports` and `allure-history`), so an older coordinator is detected instead of silently ignoring `repo`/`sha`. Delivery is either a directory `<GRID_CODE_ROOT>/<repo>/<sha>/` on a shared read-only volume, or a gzip tarball (git archive layout) uploaded with `PUT /api/code/{repo}/{sha}`. A separate per-user `<workspace>/grid_test_data` folder is never mixed into the repository archive: when it contains files, Amplify makes a bounded run-specific tar.gz, uploads it with `PUT /api/test-data/{reference}`, and adds the opaque reference to the run. The coordinator advertises `test-data-delivery`; an older coordinator is refused before data is packaged.
+2. `GET /api/runner/lease` returns `repo` and `sha` (null when the run has none), plus `has_test_data`. When true, the runner downloads `/api/chunks/{chunk_id}/test-data` with its pod token and the chunk's one-time lease token, verifies the SHA-256, safely extracts the archive to the fixed **`/tmp/grid_test_data`** path, and removes it after the chunk. Each chunk gets a fresh extraction, so modifications by one chunk cannot reach another. The runner then runs the leased tests from the code snapshot (volume first, else `GET /api/code/{repo}/{sha}`); no git, no pip on pods. A test repo chooses to pass `/tmp/grid_test_data` to its own pytest option; the runner does not rewrite pytest arguments.
 3. After submitting results the runner uploads its raw allure-results (tar.gz of the directory contents) to `PUT /api/chunks/{chunk_id}/allure`.
-4. `GET /api/runs/{run_id}/report` merges all chunk archives of the run and builds ONE single-file report with the npm CLI: `allure awesome <results> --output <out> --single-file --report-name <run_id> --config <work>/environments.config.mjs` (Allure 3 only; no Allure 2, no Java). The result is cached and served with an `ETag`.
+4. `GET /api/runs/{run_id}/report` merges all chunk archives of the run and builds ONE single-file report with the npm CLI: `allure awesome <results> --output <out> --single-file --report-name <run_id> --history-path <persistent history> --config <work>/environments.config.mjs` (Allure 3 only; no Allure 2, no Java). The result is cached and served with an `ETag`. Raw results and HTML reports stay in the coordinator's persistent `/data` volume for the configured report retention; test history is separate from that retention.
+   **History and export storage.** One JSONL history file is kept per Grid repository at `REPORT_DIR/history/<repo>/allure3-history.jsonl`, matching [Allure's history-file flow](https://allurereport.org/docs/how-it-works-history-files/). Each generated report reads previous entries and appends its run; regenerating a partial report replaces that same run's entry so one launch is not counted twice. The history directory is excluded from report retention cleanup. Generated single-file exports remain at `REPORT_DIR/<run>/<etag>.html`; Amplify downloads a per-run copy to `DATA_DIR/grid_reports/<run>/<etag>/report.html` (pruned after seven days). The coordinator copy is the durable source while within `ALLURE_RETENTION_DAYS`; the JSONL history survives report expiry. Reports have no public history link unless a persistent external report URL is introduced as Allure's `historyBaseUrl`. For a test to join its previous entries, it must keep a stable Allure `testCaseId` or `fullName` and stable parameters/environment across runs; `gridtest.allure_labels` supplies the browser label used by the report environment matcher.
+
+   **Unauthenticated report sharing.** The dashboard's private in-app link remains session-bound. When it generates that link,
+   it also stores an opaque, random share capability in Amplify's SQLite `report_shares` table. Only a SHA-256 token hash and
+   the report directory are stored; the browser URL contains no user id or filesystem path. `/shared-report/<token>/...`
+   serves the report without an Amplify login until the seven-day expiry, always with a sandboxed opaque origin and
+   `noindex,nofollow,noarchive`. `/shared-report/<token>/download` creates a bounded ZIP of allowed web assets, excluding
+   unsafe files and symlinks. A share is a bearer capability: anyone who receives it can view/download that report, but it
+   cannot open another report or any other Amplify endpoint. Scheduler completion emails use this same share mechanism when
+   `AMPLIFY_PUBLIC_URL` is configured.
    **Environments.** The config declares one [Allure environment](https://allurereport.org/docs/environments/) per browser found in the results' `browser` labels (the runner's `gridtest.allure_labels` plugin adds them), and lists the run's Grid environment (`qa`, ...) as the report variable *Test environment*. The report then has an **Environment** dropdown, groups results by browser and gives each test an **Environments** tab comparing its outcome across browsers. It replaces `--group-by browser` and is the native answer to a problem the runner otherwise works around: Allure 3 identifies a test by its name and parameters, so the same test on two browsers collapses into one with a hidden retry (and a wrong pass rate) unless the results carry a `browser` parameter, which `gridtest.allure_labels` still adds. The config is JavaScript that the CLI executes, so a browser name must be a valid environment id (`[A-Za-z0-9_-]{1,64}`, at most 20) and everything else is written as escaped JSON. It is passed only with `--config`, never named `allurerc.*` (the CLI loads that from its working directory unasked). Fail soft: if no result has a `browser` label, or the CLI rejects the config, it retries with `--group-by browser`, then with neither. Allure 3.16.0 supports `environments` but not `dynamicEnvironments`, which is why the browsers are listed explicitly.
 
 **Endpoints** (all under `/api`, behind `X-API-Token`: the full token, or the pod token on the pod endpoints, see below)
@@ -680,6 +690,9 @@ A run can carry the code it tests and yields one Allure 3 report. The coordinato
 |---|---|
 | `PUT /code/{repo}/{sha}` | Raw gzip body + required `X-Content-SHA256`. 201 `stored`, 200 `exists` (same checksum), 400 bad checksum/names, 409 different content for the same commit, 413 over `MAX_CODE_BYTES`. |
 | `GET`/`HEAD /code/{repo}/{sha}` | The archive (`application/gzip`) with `X-Content-SHA256`; 404 if absent. |
+| `PUT /test-data/{reference}` | Full-token only. Upload one run-specific Grid test-data archive plus required `X-Content-SHA256`; validates path and archive limits before storage. |
+| `DELETE /test-data/{reference}` | Full-token only. Removes an uploaded snapshot that was never attached to a run. |
+| `GET`/`HEAD /chunks/{chunk_id}/test-data` | Pod-token endpoint, additionally protected by `X-Lease-Token`; serves only the running chunk's attached archive. |
 | `PUT /chunks/{chunk_id}/allure` | Raw tar.gz. 404 unknown chunk, 409 not completed, 400 unsafe/corrupt archive, 413 over `MAX_ALLURE_BYTES`; overwriting (retry) is allowed. |
 | `GET /runs/{run_id}/report/info` | Cheap, never generates: `available`, `chunks_with_allure`, `chunks_total`, `cached`. |
 | `GET /runs/{run_id}/report` | `text/html`, `ETag`, `Cache-Control: no-store`, 304 on `If-None-Match`. 404 no Allure data, 503 CLI missing (or busy, with `Retry-After: 5`), 502 generation failed, 504 timeout. |
@@ -692,22 +705,63 @@ A run can carry the code it tests and yields one Allure 3 report. The coordinato
 | Variable | Default | Meaning |
 |---|---|---|
 | `SUPPORTED_BROWSERS`, `DEFAULT_BROWSER` | all five, `edge` | Comma list of the browsers the coordinator accepts and offers (`edge`, `chrome`, `chromium`, `firefox`, `webkit`; unknown names are ignored), and the one a run gets when none is chosen. Limit it to browsers that have runner images: a run for any other waits in the queue forever. The local Docker stack sets both to `chromium`. |
-| `CODE_DIR` / `ALLURE_DIR` / `REPORT_DIR` | `/data/code` / `/data/allure` / `/data/reports` | Stores, all on the coordinator-only `/data` volume. |
+| `CODE_DIR` / `TEST_DATA_DIR` / `ALLURE_DIR` / `REPORT_DIR` | `/data/code` / `/data/test-data` / `/data/allure` / `/data/reports` | Stores, all on the coordinator-only `/data` volume. |
 | `MAX_CODE_BYTES` | 104857600 | Largest code archive. |
+| `MAX_TEST_DATA_BYTES` / `MAX_TEST_DATA_UNPACKED_BYTES` / `MAX_TEST_DATA_FILES` | 104857600 / 1073741824 / 100000 | Limits for each packed and unpacked run-specific Grid test-data archive. |
 | `MAX_ALLURE_BYTES` | 52428800 | Largest per-chunk Allure archive. |
 | `MAX_ALLURE_UNPACKED_BYTES`, `MAX_ALLURE_FILES` | 524288000, 20000 | Unpack limits for a whole run's report. |
 | `ALLURE3_BIN` | `allure` | The Allure 3 CLI: a command, `npx` (= `npx allure`), or the npm bin folder (`echo $(npm config get prefix)/bin`). |
 | `REPORT_TIMEOUT_SECONDS`, `REPORT_CONCURRENCY` | 120, 1 | CLI timeout and wait-for-a-slot limit; at most this many generations at once. |
-| `CODE_RETENTION_DAYS`, `ALLURE_RETENTION_DAYS` | 30, 14 | Older code archives, or Allure archives and cached reports, are deleted (by mtime, swept hourly); reusing a snapshot (`PUT` of an existing one, `GET`/`HEAD`) or building a report touches its files, so retention counts from last use. |
+| `CODE_RETENTION_DAYS`, `TEST_DATA_RETENTION_DAYS`, `ALLURE_RETENTION_DAYS` | 30, 30, 14 | Older code/test-data archives, or Allure archives and cached reports, are deleted (by mtime, swept hourly); reuse or a report build touches its files, so retention counts from last use. Deleting a run immediately removes its attached test-data archive as well. |
 
 **Extra pytest arguments** (Amplify's Admin Panel → Grid → *Pod pytest arguments*; chosen per run in the Grid tab)
 
-An admin defines which pytest options a run passes to the pods and the values users may pick: *Pick from values* (a dropdown; optional unless *Required*) or *On/off switch* (the bare option). *Show in New run* controls whether users can select an argument; when hidden, its saved default is applied without a selector. Format *separate* gives `--env qa3`, *joined* gives `--env=qa3`. Nothing is passed until an admin defines it, and every option must exist in the test repo (its `conftest.py` or a plugin), or pytest stops with "unrecognized arguments". The coordinator does not interpret any argument: environment/report metadata is produced only by the repository's pytest options, tests, and Allure labels.
+An admin defines which pytest options a run passes to the pods and the values users may pick: *Pick from values* (a dropdown; optional unless *Required*) or *On/off switch* (the bare option). *Show in New run* controls whether users can select an argument; when hidden, its saved default is applied without a selector. Format *separate* gives `--env qa3`, *joined* gives `--env=qa3`. Nothing is passed until an admin defines it, and every option must exist in the test repo (its `conftest.py` or a plugin), or pytest stops with "unrecognized arguments". The coordinator does not validate or maintain an environment allow-list. For new runs it copies the selected value of `--env`, `--environment`, `--target-env`, or `--test-env` into reporting metadata; the pytest argument itself still travels unchanged to the runner. Existing runs are not backfilled.
 
-- `POST /api/runs` takes `pytest_args: [{"flag", "style": "separate"|"joined"|"switch", "value"}]` (at most 100, each option once). The coordinator stores them on the run and on every chunk, returns them with `GET /runs`, `/runs/{id}` and in the lease (`pytest_args`, `[]` when none), and announces the `pytest-args` feature; Amplify refuses to start a run with arguments on a coordinator without it, rather than have them dropped. The Admin table preloads the runner-native options listed below with blank/off defaults and **Show in New run** unchecked, preserving the runner command until an admin changes one.
+- `POST /api/runs` takes `pytest_args: [{"flag", "style": "separate"|"joined"|"switch", "value"}]` (at most 100, each option once). The coordinator stores them on the run and on every chunk, stores the selected environment option as run metadata, returns both with `GET /runs`, `/runs/{id}` and returns `pytest_args` in the lease (`[]` when none). It announces the `pytest-args` feature; Amplify refuses to start a run with arguments on a coordinator without it, rather than have them dropped. The Admin table preloads the runner-native options listed below with blank/off defaults and **Show in New run** unchecked, preserving the runner command until an admin changes one.
 - The runner places the words after its own options and before the `--` that precedes the test ids. A chunk whose arguments break the rules fails with the reason instead of running without them.
 - The same rules are applied in `src/amplify_server/grid_args.py`, `src/coordinator/pytest_args.py` and `src/runner/pytest_args.py` (a test keeps them identical): an option is `-x` or `--name`; values are 1-200 printable characters and, in the separate style, cannot start with `-`; short options cannot be joined; a switch has no value. Runner-native options are configurable too, including `-p`, `-n`, `--numprocesses`, `--maxprocesses`, `--dist`, `--alluredir`, `-o`, `--override-ini`, `--headed`, `--basetemp`, `--rootdir`, `--confcutdir`, `--pyargs`, `-h`/`--help`, and `-V`/`--version`. They are passed after runner defaults and can be shown or hidden in New run like other admin-defined arguments.
 - The gridtest plugin no longer registers `--env` (a repo that defines `--env` itself, like p13n-mktg-exp-qe-automation, failed at start-up with a conflicting option); the baked sample suite registers it in its own `tests/sample/conftest.py`.
+
+**Grid Scheduler**
+
+The Scheduler tab stores reusable Grid configurations in Amplify's SQLite database, scoped to the signed-in user. A job
+contains its active repository path, selected pytest node ids, browsers, chunk size and the same per-run pytest argument
+selection as Grid → New run. It may have one or both trigger sources:
+
+- **Calendar:** one IANA time zone, any weekdays, and any number of `HH:MM` times. The background scheduler checks slots
+  every five seconds with a two-minute recovery window. `scheduler_executions(job_id, trigger_key)` claims every calendar
+  minute atomically, so duplicate gunicorn requests or overlapping poll ticks cannot launch the same slot twice.
+- **External hook:** a stable `/api/scheduler/hooks/trigger` endpoint and a high-entropy token sent in the
+  `X-Scheduler-Token` header. Its SHA-256 hash is stored, and the token is returned only at creation or
+  rotation. A pipeline may allow only configured inputs (`tests`, `browsers`, `pytest_args`, `chunk_size`), cannot override
+  `repo_path`, and may send `Idempotency-Key` so retries resolve to the same execution. A new claim answers `202`
+  with `reused:false`; a replay answers `200` with that Scheduler execution's current `status`, `run_id`, Grid
+  `run_status` and `outcome`, plus `reused:true`. Both responses contain a token-protected `status_url`. Poll it with
+  the same `X-Scheduler-Token` at `GET /api/scheduler/hooks/executions/<execution_id>`. While tests or Allure upload
+  are still settling, the answer has `report_status:pending` and `Retry-After:5`; once ready it includes the direct
+  anonymous HTML `report_url`, `report_download_url` and `report_expires_at`, created through the same bounded public
+  share capability used by Dashboard and completion emails.
+
+Calendar, manual and hook executions use the exact same Amplify `start_run_for_user` path as Grid → New run, including
+snapshot validation, coordinator feature checks and pytest-argument validation. Due executions are submitted to a
+four-thread pool, so multiple schedules at the same time can start independently. Status, coordinator run id and errors
+are persisted and shown in the Scheduler tab: **Execution ID** identifies the Scheduler record returned by a hook,
+and **Grid run / report** opens the linked coordinator run in the Grid tab, where its report is available. This state is
+part of Amplify's `amplify-data` volume/PVC; runner and
+coordinator replicas do not own the schedule definitions.
+
+Each schedule can enable an email completion notification with up to 50 recipients and a policy of **always**,
+**success only**, or **failure/cancelled only**. The Scheduler waits for the coordinator's run to become terminal before
+evaluating the policy. SMTP is configured server-wide in **Admin Panel → Server Config → Scheduler Email**, or through
+`SMTP_*` / `AMPLIFY_PUBLIC_URL` environment variables. Sender credentials are stored only in `server_config.json` or the
+environment and the password is masked in the Admin API. Email delivery is claimed independently in SQLite
+(`notification_status = pending/sending/sent/failed`), so Grid run state and notification state cannot be confused; an
+SMTP error is recorded without changing the actual test outcome. A schedule may set its own email report title; an empty
+title falls back to the schedule name. Notifications are multipart email: inline table-based HTML provides a status
+banner, environment, browser(s), result metrics, run details, executed test-case names and View/Download buttons; a
+plain-text alternative keeps the message readable in clients that do not render HTML. Test lists are bounded for email
+size, with the full names remaining available in the linked report.
 
 **Live view** (watching a pod's browser while its tests run; Amplify's Grid tab → **👁 Live**)
 

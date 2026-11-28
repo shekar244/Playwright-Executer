@@ -22,6 +22,14 @@ def get_user_history_path(user_id: int) -> Path:
     history_dir.mkdir(parents=True, exist_ok=True)
     return history_dir / "report_history.json"
 
+
+def get_user_grid_test_data_dir(user_id: int) -> Path:
+    """Persistent test-data folder owned by one user; not part of their git repository."""
+    path = get_user_workspace_dir(user_id) / "grid_test_data"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
 def initialize_user_workspace(user_id: int) -> None:
     """Initialize workspace directories and default config for a new user."""
     ws_dir = get_user_workspace_dir(user_id)

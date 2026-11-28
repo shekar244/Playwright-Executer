@@ -16,6 +16,7 @@ MAX_VALUE = 200
 STYLES = ("separate", "joined", "switch")
 FLAG = re.compile(r"^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]{0,63})$")
 RESERVED = frozenset()
+ENVIRONMENT_FLAGS = frozenset({"--env", "--environment", "--target-env", "--test-env"})
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -47,6 +48,16 @@ class PytestArg(BaseModel):
         if problem:
             raise ValueError(problem)
         return self
+
+
+def selected_environment(args: list[dict]) -> str:
+    """Copy a selected environment option into reporting metadata without validating an environment list."""
+    for arg in args or []:
+        if arg.get("flag", "").lower() in ENVIRONMENT_FLAGS:
+            value = arg.get("value")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
 
 
 def validate_list(args: List[PytestArg]) -> List[PytestArg]:

@@ -2,7 +2,9 @@
 import importlib
 import json
 import os
+import io
 import time
+import zipfile
 from datetime import datetime, timezone
 
 import jwt
@@ -12,6 +14,7 @@ from flask import Flask
 from amplify_server import grid_data, report_viewer
 from amplify_server.auth_utils import generate_jwt
 from amplify_server.config import settings
+from amplify_server.models.db import get_db_connection
 from amplify_server.routes.history import save_history
 
 NOW = int(time.time() * 1000)
@@ -320,6 +323,51 @@ def test_a_run_report_opens_inside_the_app(admin, report):
     assert url.startswith("/rv/") and url.endswith("/index.html")
     page = admin.get(url)
     assert page.status_code == 200 and b"RUN REPORT" in page.data
+
+
+def test_a_report_share_opens_and_downloads_without_a_login(admin, app, report):
+    seed_history(1, local_record(1_700_000_000_000, report=str(report / "index.html")))
+    link = link_for(admin, "local-1700000000000").get_json()
+
+    assert link["share_url"].startswith("/shared-report/")
+    assert link["download_url"].startswith("/shared-report/") and link["share_expires_at"] > time.time()
+    anonymous = app.test_client()
+    page = anonymous.get(link["share_url"])
+    assert page.status_code == 200 and b"RUN REPORT" in page.data
+    assert "sandbox " in page.headers["Content-Security-Policy"]
+    assert page.headers["X-Robots-Tag"] == "noindex, nofollow, noarchive"
+    download = anonymous.get(link["download_url"])
+    assert download.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(download.data)) as archive:
+        assert {"index.html", "data/summary.json", "uid0.html"} <= set(archive.namelist())
+        assert "notes.py" not in archive.namelist()
+
+
+def test_public_share_tokens_are_opaque_and_expire(app, admin, report):
+    seed_history(1, local_record(1_700_000_000_000, report=str(report / "index.html")))
+    link = link_for(admin, "local-1700000000000").get_json()
+    token = link["share_url"].split("/")[2]
+    assert str(report) not in token and "index.html" not in token and "." not in token
+    conn = get_db_connection()
+    conn.execute("UPDATE report_shares SET expires_at = 0")
+    conn.commit()
+    conn.close()
+
+    assert app.test_client().get(link["share_url"]).status_code == 404
+    assert app.test_client().get(link["download_url"]).status_code == 404
+
+
+def test_a_public_share_cannot_escape_or_serve_unsafe_files(app, admin, report):
+    seed_history(1, local_record(1_700_000_000_000, report=str(report / "index.html")))
+    base = link_for(admin, "local-1700000000000").get_json()["share_url"].rsplit("/", 1)[0]
+    os.symlink(report.parent.parent / "secret.json", report / "data" / "leak.json")
+    (report / "run.py").write_text("print(1)")
+    anonymous = app.test_client()
+
+    assert anonymous.get(f"{base}/../../../secret.json").status_code == 404
+    assert anonymous.get(f"{base}/data/leak.json").status_code == 404
+    assert anonymous.get(f"{base}/run.py").status_code == 404
+    assert anonymous.get(f"{base}/not-there.html").status_code == 404
 
 
 def test_the_report_can_load_its_own_data_files(admin, report):

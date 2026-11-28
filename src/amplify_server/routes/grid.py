@@ -22,6 +22,8 @@ watch pods and runs. The coordinator URL and token stay server-side; browsers ne
                                        of that repo's HEAD, delivered to the pods (see grid_snapshot.py). The
                                        coordinator must advertise "code-delivery" in /api/config "features", and
                                        must echo repo/sha back (else the answer carries a "warning").
+                                       When the signed-in user's grid_test_data folder has files, an immutable
+                                       run-specific archive is uploaded too and runners expose it at /tmp/grid_test_data.
                                        A body or field of the wrong type is a JSON 400, never a 500.
 
 Where the coordinator is comes from the Admin Panel (Grid Coordinator), with these environment
@@ -34,8 +36,10 @@ variables as defaults — a value saved in the Admin Panel wins (see server_secr
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,7 +47,7 @@ from dataclasses import dataclass, field
 
 from flask import Blueprint, g, jsonify, request
 
-from amplify_server import grid_args, grid_snapshot, grid_tests
+from amplify_server import grid_args, grid_snapshot, grid_test_data, grid_tests
 from amplify_server.auth_utils import require_auth
 from amplify_server.config import settings
 from amplify_server.grid_snapshot import SnapshotError
@@ -59,8 +63,11 @@ REPORT_TIMEOUT = 150                      # the coordinator may need up to ~2 mi
 REPORT_MAX_BYTES = 200 * 1024 * 1024
 CODE_DELIVERY = "code-delivery"           # the coordinator's /api/config "features" entry for repo/sha runs
 PYTEST_ARGS = "pytest-args"               # ... and for runs that carry extra pytest arguments (Admin → Grid)
+TEST_DATA_DELIVERY = "test-data-delivery"
 DEFAULT_CHUNK_SIZE, CHUNK_SIZE_RANGE = 3, (1, 10)    # the coordinator accepts 1..10
 _COORDINATOR_TOO_OLD = "The Grid coordinator is too old for code delivery — update it"
+_TOO_OLD_FOR_TEST_DATA = "The Grid coordinator is too old for Grid test data — update the coordinator and runner"
+log = logging.getLogger("amplify.grid")
 
 
 def _coordinator_url() -> str:
@@ -222,6 +229,29 @@ def coordinator_put_code(repo: str, sha: str, snap: grid_snapshot.Snapshot) -> N
     raise SnapshotError(f"The coordinator did not accept the snapshot: {reply.error}", 502)
 
 
+def coordinator_put_test_data(reference: str, snap: grid_test_data.Snapshot) -> None:
+    """Send one immutable Grid test-data snapshot to the coordinator."""
+    with open(snap.path, "rb") as body:
+        reply = coordinator_raw(
+            "PUT", f"/api/test-data/{reference}", data=body, timeout=_CODE_TIMEOUT,
+            headers={"Content-Type": "application/gzip", "Content-Length": str(snap.size),
+                     "X-Content-SHA256": snap.sha256},
+        )
+    if reply.ok:
+        return
+    if reply.status == 413:
+        raise SnapshotError("The coordinator refused Grid test data: it is larger than its limit", 400)
+    if reply.status in (404, 405):
+        raise SnapshotError("This coordinator does not accept Grid test data — update it", 502)
+    raise SnapshotError(f"The coordinator did not accept Grid test data: {reply.error}", 502)
+
+
+def coordinator_delete_test_data(reference: str) -> None:
+    reply = coordinator_raw("DELETE", f"/api/test-data/{reference}", timeout=_TIMEOUT)
+    if not reply.ok and reply.status != 404:
+        log.warning("Could not clean up unused Grid test data snapshot (%s)", reply.status)
+
+
 def _call(method: str, path: str, params: dict | None = None, body: dict | None = None):
     """Call the coordinator. Returns (flask response, status code)."""
     payload, status = coordinator_request(method, path, params, body)
@@ -319,16 +349,16 @@ def grid_chunk(chunk_id):
     return _call("GET", f"/api/chunks/{chunk_id}")
 
 
-def _snapshot_dirs() -> dict:
+def _snapshot_dirs(user_id=None) -> dict:
     """Amplify's data directory is off limits — except this user's own clones, which live there in a container."""
-    user_id = getattr(getattr(g, "user", None), "id", None)
+    user_id = user_id if user_id is not None else getattr(getattr(g, "user", None), "id", None)
     return {"protected_dirs": [settings.DATABASE_PATH.parent, settings.WORKSPACES_ROOT],
             "allowed_dirs": [settings.WORKSPACES_ROOT / str(user_id) / "repos"] if user_id is not None else []}
 
 
-def _snapshot_for(repo_path) -> tuple[grid_snapshot.RepoInfo, str]:
+def _snapshot_for(repo_path, user_id=None) -> tuple[grid_snapshot.RepoInfo, str]:
     """Package the repo's committed state and deliver it. Returns (repo info, code_source); raises SnapshotError."""
-    info = grid_snapshot.inspect_repo(repo_path, **_snapshot_dirs())
+    info = grid_snapshot.inspect_repo(repo_path, **_snapshot_dirs(user_id))
     if info.subpath:
         # The pods unpack the whole repo and run from its top-level, so test ids listed relative to a
         # sub-folder would not exist there. Say which folder to select rather than run nothing.
@@ -347,20 +377,20 @@ _TOO_OLD_FOR_ARGS = ("The Grid coordinator is too old for pytest arguments — u
 
 def _require_features(needed: list[tuple[str, str]]):
     """None when the coordinator announces every (feature, message-if-missing) in `needed` (one /api/config call),
-    else a (JSON answer, status) to return. An older coordinator would ignore what it does not know: repo/sha (its
+    else a (plain dict, status) to return. An older coordinator would ignore what it does not know: repo/sha (its
     pods would run whatever tests their image holds) or pytest_args (dropped without a word)."""
     data, status = coordinator_request("GET", "/api/config")
     if status != 200 or not isinstance(data, dict):
         reason = data.get("error") if isinstance(data, dict) else None
-        return jsonify({"error": f"Could not check the Grid coordinator: {reason or f'HTTP {status}'}"}), 502
+        return {"error": f"Could not check the Grid coordinator: {reason or f'HTTP {status}'}"}, 502
     features = data.get("features")
     for feature, too_old in needed:
         if not isinstance(features, list) or feature not in features:
-            return jsonify({"error": too_old}), 502
+            return {"error": too_old}, 502
     return None
 
 
-def _selection(body: dict) -> tuple[dict | None, str | None]:
+def _selection(body: dict, user=None) -> tuple[dict | None, str | None]:
     """(the coordinator payload, None) for a start-run body, or (None, a message fit for a 400): every field is
     checked for its type here, before anything is packaged or sent."""
     tests = body.get("tests", [])
@@ -384,8 +414,9 @@ def _selection(body: dict) -> tuple[dict | None, str | None]:
         pytest_args = grid_args.resolve(definitions, body.get("pytest_args"))
     except ValueError as exc:
         return None, str(exc)
+    user = user or getattr(g, "user", None)
     return {"tests": tests, "browsers": browsers or None,
-            "chunk_size": chunk_size, "requested_by": getattr(getattr(g, "user", None), "username", None),
+            "chunk_size": chunk_size, "requested_by": getattr(user, "username", None),
             "pytest_args": pytest_args or None}, None
 
 
@@ -394,39 +425,92 @@ def _unconfirmed(info: grid_snapshot.RepoInfo) -> str:
             "back), so the pods may run the tests built into their image instead. Update the coordinator and the runners.")
 
 
+def _test_data_unconfirmed() -> str:
+    return ("The coordinator did not confirm this run's Grid test data. Update the coordinator and runners, "
+            "or remove the files from the Grid test data space.")
+
+
 @bp.route("/api/grid/runs", methods=["POST"])
 @require_auth
 def grid_start_run():
     body, bad = json_object()
     if bad:
         return bad
-    payload, problem = _selection(body)
+    data, status = start_run_for_user(body, g.user)
+    return jsonify(data), status
+
+
+def start_run_for_user(body: dict, user) -> tuple[dict, int]:
+    """Start a validated Grid run outside a request handler (also used by Scheduler)."""
+    payload, problem = _selection(body, user)
     if payload is None:
-        return jsonify({"error": problem}), 400
+        return {"error": problem}, 400
     repo_path = body.get("repo_path")
     wants_code = bool(repo_path and repo_path.strip())
     info = source = None
     if wants_code and not _coordinator_url():            # nothing to deliver to: don't package the repo for nothing
-        return jsonify({"error": _NOT_CONFIGURED, "configured": False}), 503
+        return {"error": _NOT_CONFIGURED, "configured": False}, 503
+    try:
+        wants_test_data = grid_test_data.has_files(user.id)
+    except grid_test_data.GridTestDataError as exc:
+        return {"error": str(exc)}, exc.status
     needed = ([(CODE_DELIVERY, _COORDINATOR_TOO_OLD)] if wants_code else []) + \
-        ([(PYTEST_ARGS, _TOO_OLD_FOR_ARGS)] if payload["pytest_args"] else [])
+        ([(PYTEST_ARGS, _TOO_OLD_FOR_ARGS)] if payload["pytest_args"] else []) + \
+        ([(TEST_DATA_DELIVERY, _TOO_OLD_FOR_TEST_DATA)] if wants_test_data else [])
     if needed:
         refused = _require_features(needed)
         if refused:
             return refused
     if wants_code:
         try:
-            info, source = _snapshot_for(repo_path)
+            info, source = _snapshot_for(repo_path, user.id)
         except SnapshotError as exc:
-            return jsonify({"error": str(exc)}), exc.status
+            return {"error": str(exc)}, exc.status
         payload["repo"], payload["sha"] = info.repo, info.sha
+    test_data_ref = None
+    test_data_snapshot = None
+    try:
+        if wants_test_data:
+            with grid_test_data.build_snapshot(user.id) as snap:
+                if snap is not None:
+                    test_data_ref = secrets.token_hex(16)
+                    coordinator_put_test_data(test_data_ref, snap)
+                    test_data_snapshot = snap
+                    payload["test_data_ref"] = test_data_ref
+                data, status = coordinator_request(
+                    "POST", "/api/runs", body={k: v for k, v in payload.items() if v is not None}
+                )
+        else:
+            data, status = coordinator_request(
+                "POST", "/api/runs", body={k: v for k, v in payload.items() if v is not None}
+            )
+    except grid_test_data.GridTestDataError as exc:
+        if test_data_ref:
+            coordinator_delete_test_data(test_data_ref)
+        return {"error": str(exc)}, exc.status
+    except SnapshotError as exc:
+        if test_data_ref:
+            coordinator_delete_test_data(test_data_ref)
+        return {"error": str(exc)}, exc.status
+    if status >= 300 and test_data_ref:
+        coordinator_delete_test_data(test_data_ref)
     # Let the coordinator apply its own defaults for anything left unset.
-    data, status = coordinator_request("POST", "/api/runs", body={k: v for k, v in payload.items() if v is not None})
+    if not (status >= 200 and status < 300):
+        return data if isinstance(data, dict) else {"error": "The coordinator's answer was not understood"}, status
     if info is not None and status < 300:
         if not isinstance(data, dict):
-            return jsonify({"error": "The coordinator's answer was not understood"}), 502
+            return {"error": "The coordinator's answer was not understood"}, 502
         confirmed = data.get("repo") == info.repo and data.get("sha") == info.sha       # the run really carries them
         data = {**data, "repo": info.repo, "sha": info.sha, "dirty": info.dirty, "code_source": source}
         if not confirmed:
             data["warning"] = _unconfirmed(info)
-    return jsonify(data), status
+    if test_data_snapshot is not None and isinstance(data, dict):
+        data["grid_test_data"] = {
+            "files": test_data_snapshot.files,
+            "unpacked_bytes": test_data_snapshot.unpacked_bytes,
+            "runner_path": grid_test_data.RUNNER_PATH,
+        }
+        if data.get("has_test_data") is not True:
+            warning = data.get("warning")
+            data["warning"] = f"{warning} {_test_data_unconfirmed()}" if warning else _test_data_unconfirmed()
+    return (data if isinstance(data, dict) else {"error": "The coordinator's answer was not understood"}), status

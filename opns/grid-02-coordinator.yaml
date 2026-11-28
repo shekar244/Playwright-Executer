@@ -1,5 +1,5 @@
 # Lets the coordinator list runner pods so dashboards can show real pod status.
-# Its own volume (/data) holds test-code snapshots, raw Allure results and cached Allure 3 reports;
+# Its own volume (/data) holds test-code/test-data snapshots, raw Allure results, cached reports and JSONL history;
 # only the coordinator uses it, so ReadWriteOnce is enough. The cluster default StorageClass is
 # used; set storageClassName on the claim if your cluster needs a specific one.
 apiVersion: v1
@@ -83,7 +83,7 @@ spec:
               name: playwright-db-credentials
               key: pod-api-token
               optional: true
-        # Code snapshots, raw Allure results and generated reports (all on the /data volume).
+        # Code/test-data snapshots, raw Allure results, generated reports and history (all on the /data volume).
         # Values shown are the defaults; every one is optional.
         - name: CODE_DIR
           value: "/data/code"

@@ -96,6 +96,35 @@ def test_the_older_unwrapped_payload_still_works(admin):
     assert saved()["jira_url"] == "https://flat.example" and saved()["api_token"] == "FLAT-TOKEN-1234"
 
 
+def test_scheduler_smtp_is_saved_and_its_password_is_masked(admin):
+    smtp = {
+        "host": "smtp.example.com", "port": 465, "username": "mailer",
+        "password": "SMTP-SECRET-123", "from_email": "qa@example.com",
+        "from_name": "QA Reports", "security": "ssl", "timeout": 30,
+        "public_url": "https://amplify.example.com/",
+    }
+    assert admin.post(URL, json={"smtp": smtp}).status_code == 200
+
+    shown = admin.get(URL).get_json()["smtp"]
+    assert shown["configured"] is True and shown["host"] == "smtp.example.com"
+    assert shown["password"] != smtp["password"] and "•" in shown["password"]
+    assert shown["public_url"] == "https://amplify.example.com"
+    admin.post(URL, json={"smtp": {"password": shown["password"], "from_name": "Changed"}})
+    assert ss.load_smtp_config()["password"] == smtp["password"]
+    assert ss.load_smtp_config()["from_name"] == "Changed"
+
+
+@pytest.mark.parametrize("smtp", [
+    {"host": "smtp.example.com", "port": 0},
+    {"security": "plain-ish"},
+    {"timeout": 2},
+    {"password": ["not", "text"]},
+])
+def test_bad_scheduler_smtp_is_a_400_without_saving(admin, smtp):
+    assert admin.post(URL, json={"smtp": smtp}).status_code == 400
+    assert "smtp" not in ss._load_server_file()
+
+
 # ── boundaries ────────────────────────────────────────────────────────────────
 
 def test_only_admins_can_save(admin, user, app):

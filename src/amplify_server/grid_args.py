@@ -14,7 +14,8 @@ A definition says how one pytest option is formed and where its value comes from
 A run sends the coordinator [{"flag", "style", "value"}]; the runner puts the words before the "--" that precedes the
 test ids. The rules below are the same in coordinator/pytest_args.py and runner/pytest_args.py: keep them identical.
 Stored under "grid_pytest_args" in server_config.json; with nothing saved, runs pass no extra arguments. The options
-must exist in the test repo, or pytest stops at start-up. Environment names have no special meaning here.
+must exist in the test repo, or pytest stops at start-up. Amplify sends environment choices only as ordinary pytest
+arguments; the coordinator copies recognized environment flags into new-run reporting metadata without validating them.
 """
 from __future__ import annotations
 
@@ -99,6 +100,9 @@ def words(args: list[dict]) -> list[str]:
         flag, style, value = a["flag"], a["style"], a.get("value")
         out += [flag] if style == "switch" else ([f"{flag}={value}"] if style == "joined" else [flag, value])
     return out
+
+
+
 
 
 # ── definitions (admin) ───────────────────────────────────────────────────────

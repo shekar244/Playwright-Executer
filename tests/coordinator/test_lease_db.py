@@ -158,6 +158,15 @@ def test_the_migration_adds_the_nullable_column_to_an_existing_table_and_is_idem
         with engine.begin() as conn:
             conn.execute(text("DROP SCHEMA IF EXISTS pgt_mig CASCADE"))
 
+
+def test_test_data_references_have_idempotent_run_and_chunk_migrations():
+    statements = [sql for sql in db._MIGRATIONS if "test_data_ref" in sql]
+    assert len(statements) == 2
+    assert all("ADD COLUMN IF NOT EXISTS test_data_ref VARCHAR" in sql for sql in statements)
+    assert "test_runs" in statements[0] and "test_queue" in statements[1]
+    assert "RETURNING" in str(leasing._LEASE) and "test_data_ref" in str(leasing._LEASE)
+
+
 def test_a_cancelled_chunk_is_never_leased_and_a_release_does_not_bring_it_back(sessions):
     with sessions() as s:
         _queue(s)

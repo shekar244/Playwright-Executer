@@ -1,0 +1,654 @@
+"""Grid Scheduler persistence, ownership, external hooks and execution."""
+import importlib
+from datetime import datetime, timezone
+
+import pytest
+from flask import Flask
+
+from amplify_server import scheduler
+from amplify_server.models.user import User
+from amplify_server.models.db import init_db
+from amplify_server.models.db import get_db_connection
+from amplify_server.routes import grid
+
+
+@pytest.fixture
+def app(data_dir):
+    flask_app = Flask(__name__)
+    for name in ("auth", "grid", "scheduler"):
+        flask_app.register_blueprint(importlib.import_module(f"amplify_server.routes.{name}").bp)
+    return flask_app
+
+
+def job_body(**overrides):
+    body = {
+        "name": "Nightly smoke",
+        "enabled": True,
+        "calendar": {
+            "enabled": False, "timezone": "UTC", "weekdays": [0], "times": ["09:00"],
+        },
+        "hook": {"enabled": True, "allowed_inputs": ["tests", "browsers", "pytest_args", "chunk_size"]},
+        "config": {
+            "tests": ["tests/test_login.py"], "repo_path": "/tmp/shop-tests",
+            "browsers": ["chromium"], "chunk_size": 3, "pytest_args": {},
+        },
+    }
+    body.update(overrides)
+    return body
+
+
+def create(client, **overrides):
+    return client.post("/api/scheduler/jobs", json=job_body(**overrides))
+
+
+def test_schedules_are_private_to_the_user_and_require_login(app, admin, user):
+    response = create(admin)
+    assert response.status_code == 201
+    job_id = response.get_json()["job"]["id"]
+    assert user.get("/api/scheduler/jobs").get_json()["jobs"] == []
+    assert app.test_client().get("/api/scheduler/jobs").status_code == 401
+    assert user.delete(f"/api/scheduler/jobs/{job_id}").status_code == 404
+
+
+def test_users_get_only_non_secret_scheduler_email_status(admin):
+    response = admin.get("/api/scheduler/email-status")
+    assert response.status_code == 200
+    assert set(response.get_json()) == {"configured", "public_url"}
+
+
+def test_existing_scheduler_execution_tables_gain_email_columns_safely(data_dir):
+    conn = get_db_connection()
+    conn.execute("DROP TABLE scheduler_executions")
+    conn.execute("""
+        CREATE TABLE scheduler_executions (
+            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, user_id INTEGER NOT NULL,
+            trigger_type TEXT NOT NULL, trigger_key TEXT NOT NULL, status TEXT NOT NULL,
+            run_id TEXT, error TEXT, created_at TEXT, started_at TEXT, finished_at TEXT
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+    init_db()
+    init_db()
+
+    conn = get_db_connection()
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(scheduler_executions)")}
+    conn.close()
+    assert {
+        "run_status", "outcome", "notification_status", "notification_error", "notified_at",
+    } <= columns
+
+
+def test_a_created_hook_is_returned_once_and_only_its_hash_is_persisted(admin):
+    response = create(admin)
+    data = response.get_json()
+    path = data["hook_path"]
+    token = data["hook_token"]
+
+    assert path == "/api/scheduler/hooks/trigger" and token
+    assert data["job"]["hook"]["has_secret"] is True
+    assert "token" not in data["job"]["hook"]
+    listed = admin.get("/api/scheduler/jobs").get_json()["jobs"]
+    assert len(listed) == 1 and listed[0]["hook"]["token_hint"].startswith("…")
+    assert token not in str(listed) and "hook_token" not in listed[0]["hook"]
+    conn = get_db_connection()
+    row = conn.execute("SELECT hook_token_hash FROM scheduler_jobs").fetchone()
+    conn.close()
+    assert row[0] and token not in row[0]
+
+
+@pytest.mark.parametrize("patch, message", [
+    ({"name": ""}, "name"),
+    ({"calendar": {"enabled": True, "timezone": "Not/AZone", "weekdays": [0], "times": ["09:00"]}}, "timezone"),
+    ({"calendar": {"enabled": True, "timezone": "UTC", "weekdays": [], "times": ["09:00"]}}, "weekday"),
+    ({"calendar": {"enabled": True, "timezone": "UTC", "weekdays": [7], "times": ["09:00"]}}, "weekdays"),
+    ({"calendar": {"enabled": True, "timezone": "UTC", "weekdays": [0], "times": ["24:00"]}}, "HH:MM"),
+    ({"calendar": {"enabled": False, "timezone": "UTC", "weekdays": [], "times": []},
+      "hook": {"enabled": False, "allowed_inputs": []}}, "Enable"),
+    ({"hook": {"enabled": True, "allowed_inputs": ["repo_path"]}}, "allowed_inputs"),
+])
+def test_bad_schedules_are_rejected_as_json_400(admin, patch, message):
+    body = job_body()
+    body.update(patch)
+    response = admin.post("/api/scheduler/jobs", json=body)
+
+    assert response.status_code == 400 and message.lower() in response.get_json()["error"].lower()
+
+
+def test_the_calendar_summary_has_a_next_run_in_its_timezone(admin):
+    body = job_body(calendar={
+        "enabled": True, "timezone": "America/New_York", "weekdays": [0, 1, 2, 3, 4],
+        "times": ["07:15", "15:30"],
+    }, hook={"enabled": False, "allowed_inputs": []})
+    job = create(admin, **body).get_json()["job"]
+
+    assert job["next_run"].endswith("+00:00")
+    assert job["calendar"]["times"] == ["07:15", "15:30"]
+
+
+def test_an_external_hook_accepts_only_configured_inputs_and_is_idempotent(app, admin, monkeypatch):
+    response = create(admin)
+    token = response.get_json()["hook_token"]
+    submitted = []
+    monkeypatch.setattr(scheduler.engine, "_submit",
+                        lambda execution_id, inputs=None: submitted.append((execution_id, inputs)))
+
+    denied = app.test_client().post(
+        "/api/scheduler/hooks/trigger", json={"inputs": {"repo_path": "/tmp/other"}},
+        headers={"X-Scheduler-Token": token},
+    )
+    assert denied.status_code == 400 and "repo_path" in denied.get_json()["error"]
+
+    headers = {"Idempotency-Key": "pipeline-build-42"}
+    first = app.test_client().post(
+        "/api/scheduler/hooks/trigger",
+        json={"inputs": {"browsers": ["firefox"], "chunk_size": 2}},
+        headers={**headers, "X-Scheduler-Token": token},
+    )
+    again = app.test_client().post(
+        "/api/scheduler/hooks/trigger",
+        json={"inputs": {"browsers": ["firefox"], "chunk_size": 2}},
+        headers={**headers, "X-Scheduler-Token": token},
+    )
+
+    assert first.status_code == 202 and again.status_code == 200
+    assert first.get_json()["execution_id"] == again.get_json()["execution_id"]
+    assert first.get_json()["reused"] is False and again.get_json()["reused"] is True
+    assert first.get_json()["status"] in ("queued", "running")
+    assert again.get_json()["status"] in ("queued", "running")
+    assert submitted == [(first.get_json()["execution_id"], {"browsers": ["firefox"], "chunk_size": 2})]
+
+
+def test_an_external_hook_rejects_invalid_grid_inputs_before_queueing(app, admin, monkeypatch):
+    token = create(admin).get_json()["hook_token"]
+    submitted = []
+    monkeypatch.setattr(scheduler.engine, "_submit",
+                        lambda execution_id, inputs=None: submitted.append(execution_id))
+
+    response = app.test_client().post(
+        "/api/scheduler/hooks/trigger",
+        json={"inputs": {"chunk_size": "two", "pytest_args": {"-m": "nightly"}}},
+        headers={"X-Scheduler-Token": token},
+    )
+
+    assert response.status_code == 400 and submitted == []
+
+
+def test_an_idempotent_replay_reports_the_existing_execution_state(app, admin, monkeypatch):
+    token = create(admin).get_json()["hook_token"]
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: None)
+    monkeypatch.setattr(
+        scheduler, "public_grid_report_links",
+        lambda run_id, user_id, public_url: {
+            "report_url": f"{public_url}/shared-report/share-token/report.html",
+            "report_download_url": f"{public_url}/shared-report/share-token/download",
+            "report_expires_at": 9_999_999_999,
+            "report_file": "report.html",
+        },
+    )
+    headers = {"X-Scheduler-Token": token, "Idempotency-Key": "pipeline-build-finished"}
+    first = app.test_client().post("/api/scheduler/hooks/trigger", json={}, headers=headers)
+    execution_id = first.get_json()["execution_id"]
+    conn = get_db_connection()
+    conn.execute(
+        """UPDATE scheduler_executions
+           SET status = 'failed', run_id = 'run-finished', run_status = 'completed',
+               outcome = 'failed'
+           WHERE id = ?""",
+        (execution_id,),
+    )
+    conn.commit()
+    conn.close()
+
+    replay = app.test_client().post("/api/scheduler/hooks/trigger", json={}, headers=headers)
+
+    assert replay.status_code == 200
+    assert replay.get_json() == {
+        "ok": True, "execution_id": execution_id, "status": "failed", "reused": True,
+        "run_id": "run-finished", "run_status": "completed", "outcome": "failed",
+        "report_status": "ready",
+        "report_url": "http://localhost/shared-report/share-token/report.html",
+        "report_download_url": "http://localhost/shared-report/share-token/download",
+        "report_expires_at": 9_999_999_999,
+        "report_file": "report.html",
+        "status_url": f"http://localhost/api/scheduler/hooks/executions/{execution_id}",
+    }
+
+
+def test_a_hook_execution_can_be_polled_by_id_with_the_same_token(app, admin, monkeypatch):
+    token = create(admin).get_json()["hook_token"]
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: None)
+    headers = {"X-Scheduler-Token": token, "Idempotency-Key": "pipeline-status-poll"}
+    started = app.test_client().post("/api/scheduler/hooks/trigger", json={}, headers=headers)
+    execution_id = started.get_json()["execution_id"]
+    conn = get_db_connection()
+    conn.execute(
+        """UPDATE scheduler_executions
+           SET status = 'completed', run_id = 'run-ready', run_status = 'completed',
+               outcome = 'passed'
+           WHERE id = ?""",
+        (execution_id,),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(
+        scheduler, "public_grid_report_links",
+        lambda run_id, user_id, public_url: {
+            "report_url": f"{public_url}/shared-report/{run_id}/report.html",
+            "report_download_url": f"{public_url}/shared-report/{run_id}/download",
+            "report_expires_at": 1_999_999_999,
+            "report_file": "report.html",
+        },
+    )
+
+    response = app.test_client().get(
+        f"/api/scheduler/hooks/executions/{execution_id}",
+        headers={"X-Scheduler-Token": token},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["execution_id"] == execution_id
+    assert response.get_json()["report_status"] == "ready"
+    assert response.get_json()["report_url"].endswith("/shared-report/run-ready/report.html")
+    assert app.test_client().get(
+        f"/api/scheduler/hooks/executions/{execution_id}",
+        headers={"X-Scheduler-Token": "wrong"},
+    ).status_code == 401
+    assert app.test_client().get(
+        f"/api/scheduler/hooks/executions/{execution_id}"
+    ).status_code == 401
+    assert app.test_client().get(
+        f"/api/scheduler/hooks/executions/{execution_id}",
+        headers={"X-Scheduler-Token": "x" * 43},
+    ).status_code == 404
+
+
+def test_a_completed_hook_waits_briefly_when_the_report_is_not_ready(app, admin, monkeypatch):
+    token = create(admin).get_json()["hook_token"]
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: None)
+    headers = {"X-Scheduler-Token": token, "Idempotency-Key": "pipeline-report-pending"}
+    started = app.test_client().post("/api/scheduler/hooks/trigger", json={}, headers=headers)
+    execution_id = started.get_json()["execution_id"]
+    conn = get_db_connection()
+    conn.execute(
+        """UPDATE scheduler_executions
+           SET status = 'completed', run_id = 'run-pending', run_status = 'completed',
+               outcome = 'passed'
+           WHERE id = ?""",
+        (execution_id,),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(
+        scheduler, "public_grid_report_links",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            scheduler.SchedulerReportError("Report data is still arriving", 404)
+        ),
+    )
+
+    response = app.test_client().get(
+        f"/api/scheduler/hooks/executions/{execution_id}",
+        headers={"X-Scheduler-Token": token},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["report_status"] == "pending"
+    assert response.headers["Retry-After"] == "5"
+
+
+def test_rotating_a_hook_invalidates_the_old_token(admin, app, monkeypatch):
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: None)
+    first = create(admin).get_json()
+    old = first["hook_token"]
+    rotated = admin.post(f"/api/scheduler/jobs/{first['job']['id']}/hook/rotate").get_json()
+    new = rotated["hook_token"]
+
+    assert old != new
+    endpoint = "/api/scheduler/hooks/trigger"
+    assert app.test_client().post(
+        endpoint, json={}, headers={"X-Scheduler-Token": old}
+    ).status_code == 404
+    assert app.test_client().post(
+        endpoint, json={}, headers={"X-Scheduler-Token": new}
+    ).status_code == 202
+
+
+def test_two_schedules_due_at_the_same_minute_are_claimed_independently(admin, monkeypatch, data_dir):
+    body = job_body(
+        calendar={"enabled": True, "timezone": "UTC", "weekdays": [0], "times": ["09:15"]},
+        hook={"enabled": False, "allowed_inputs": []},
+    )
+    assert create(admin, **body).status_code == 201
+    second = {**body, "name": "Second lane"}
+    assert admin.post("/api/scheduler/jobs", json=second).status_code == 201
+    conn = get_db_connection()
+    conn.execute("UPDATE scheduler_jobs SET created_at = '2000-01-01 00:00:00'")
+    conn.commit()
+    conn.close()
+    submitted = []
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: submitted.append(execution_id))
+    now = datetime(2026, 1, 5, 9, 15, 5, tzinfo=timezone.utc)  # Monday
+
+    claimed = scheduler.engine.poll_calendar(now)
+
+    assert len(claimed) == 2 and set(submitted) == set(claimed)
+    assert scheduler.engine.poll_calendar(now) == []                # atomic trigger-key claim prevents duplicates
+
+
+def test_execution_uses_the_shared_grid_launcher_and_persists_the_result(admin, monkeypatch):
+    job = create(admin).get_json()["job"]
+    conn = get_db_connection()
+    execution_id = "execution-1"
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status)
+           VALUES (?, ?, 1, 'manual', 'manual:test', 'queued')""",
+        (execution_id, job["id"]),
+    )
+    conn.commit()
+    conn.close()
+    seen = []
+    monkeypatch.setattr(grid, "start_run_for_user",
+                        lambda config, user: (seen.append((config, user.id)) or
+                                               {"run_id": "run-scheduled"}, 200))
+
+    scheduler.engine.execute(execution_id, {"browsers": ["firefox"]})
+
+    assert seen[0][0]["browsers"] == ["firefox"] and seen[0][1] == 1
+    history = admin.get("/api/scheduler/executions").get_json()["executions"]
+    assert history[0]["status"] == "running" and history[0]["run_id"] == "run-scheduled"
+    assert history[0]["finished_at"] is None
+
+
+def test_a_finished_grid_run_updates_the_execution_and_sends_email(admin, monkeypatch):
+    body = job_body(notifications={
+        "email": {"enabled": True, "recipients": ["qa@example.com"], "on": "always"},
+    })
+    job = create(admin, **body).get_json()["job"]
+    execution_id = "execution-email"
+    conn = get_db_connection()
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, run_id, run_status, started_at)
+           VALUES (?, ?, 1, 'manual', 'manual:email', 'running', 'run-email', 'running', CURRENT_TIMESTAMP)""",
+        (execution_id, job["id"]),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda run_id: ({
+        "status": "completed", "outcome": "failed", "passed": 4, "failed": 1, "skipped": 0,
+        "chunks": {"total": 1, "completed": 1},
+        "chunk_details": [{"status": "completed", "has_allure": True}], "run_id": run_id,
+    }, None))
+    monkeypatch.setattr(scheduler, "_shared_report_urls_enabled", lambda: True)
+    submitted = []
+    monkeypatch.setattr(scheduler.engine, "_submit_notification", lambda eid: submitted.append(eid))
+
+    assert scheduler.engine.poll_completions() == [execution_id]
+
+    item = admin.get("/api/scheduler/executions").get_json()["executions"][0]
+    assert item["status"] == "failed" and item["run_status"] == "completed"
+    assert item["outcome"] == "failed" and item["notification_status"] == "pending"
+    assert submitted == [execution_id]
+
+
+@pytest.mark.parametrize("mode,outcome,notify", [
+    ("always", "passed", True),
+    ("always", "failed", True),
+    ("success", "passed", True),
+    ("success", "failed", False),
+    ("failure", "failed", True),
+    ("failure", "passed", False),
+])
+def test_notification_mode_matches_the_grid_outcome(admin, monkeypatch, mode, outcome, notify):
+    body = job_body(notifications={
+        "email": {"enabled": True, "recipients": ["qa@example.com"], "on": mode},
+    })
+    job = create(admin, **body).get_json()["job"]
+    execution_id = f"execution-{mode}-{outcome}"
+    conn = get_db_connection()
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, run_id, run_status)
+           VALUES (?, ?, 1, 'manual', ?, 'running', 'run-x', 'running')""",
+        (execution_id, job["id"], execution_id),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda run_id: ({
+        "status": "completed", "outcome": outcome, "chunks": {},
+        "chunk_details": [{"status": "completed", "has_allure": True}], "run_id": run_id,
+    }, None))
+    sent = []
+    monkeypatch.setattr(scheduler.engine, "_submit_notification", lambda eid: sent.append(eid))
+
+    scheduler.engine.poll_completions()
+
+    item = admin.get("/api/scheduler/executions?limit=200").get_json()["executions"]
+    item = next(row for row in item if row["id"] == execution_id)
+    expected = "pending" if notify else "not_requested"
+    assert item["notification_status"] == expected and (sent == [execution_id]) is notify
+
+
+def test_email_send_records_success_or_failure_without_changing_run_result(admin, monkeypatch):
+    body = job_body(notifications={
+        "email": {"enabled": True, "recipients": ["qa@example.com"], "on": "always"},
+    })
+    job = create(admin, **body).get_json()["job"]
+    execution_id = "execution-notify"
+    conn = get_db_connection()
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, run_id, run_status, outcome,
+            notification_status, finished_at)
+           VALUES (?, ?, 1, 'manual', 'manual:notify', 'completed', 'run-notify', 'completed',
+                   'passed', 'sending', CURRENT_TIMESTAMP)""",
+        (execution_id, job["id"]),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda run_id: ({
+        "status": "completed", "outcome": "passed", "chunks": {},
+        "chunk_details": [{"status": "completed", "has_allure": True}], "run_id": run_id,
+    }, None))
+    sent = []
+    monkeypatch.setattr(scheduler, "send_completion",
+                        lambda job_def, execution, detail, recipients: sent.append(
+                            (job_def["name"], execution["id"], detail["status"], recipients)
+                        ))
+
+    scheduler.engine._send_notification(execution_id)
+
+    item = next(row for row in admin.get("/api/scheduler/executions").get_json()["executions"]
+                if row["id"] == execution_id)
+    assert sent == [("Nightly smoke", execution_id, "completed", ["qa@example.com"])]
+    assert item["status"] == "completed" and item["notification_status"] == "sent"
+    assert item["notification_error"] is None and item["notified_at"]
+
+
+def test_scheduler_email_includes_public_report_links(admin, monkeypatch, tmp_path):
+    body = job_body(notifications={
+        "email": {"enabled": True, "recipients": ["qa@example.com"], "on": "always"},
+    })
+    job = create(admin, **body).get_json()["job"]
+    execution_id = "execution-report-link"
+    conn = get_db_connection()
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, run_id, run_status, outcome,
+            notification_status, finished_at)
+           VALUES (?, ?, 1, 'manual', 'manual:report-link', 'completed', 'run-report-link',
+                   'completed', 'passed', 'sending', CURRENT_TIMESTAMP)""",
+        (execution_id, job["id"]),
+    )
+    conn.commit()
+    conn.close()
+    report = tmp_path / "report.html"
+    report.write_text("<html>report</html>")
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda run_id: ({
+        "status": "completed", "outcome": "passed", "chunks": {}, "run_id": run_id,
+    }, None))
+    monkeypatch.setattr("amplify_server.grid_reports.fetch_report", lambda run_id: report)
+    monkeypatch.setattr("amplify_server.report_viewer.create_share",
+                        lambda path, user_id: {"token": "opaque-share-token", "entry": "report.html",
+                                               "expires_at": 9_999_999_999})
+    monkeypatch.setattr("amplify_server.server_secrets.load_smtp_config",
+                        lambda: {"public_url": "https://amplify.example.com"})
+    sent = []
+    monkeypatch.setattr(scheduler, "send_completion",
+                        lambda _job, execution, _detail, _recipients: sent.append(execution))
+
+    scheduler.engine._send_notification(execution_id)
+
+    assert sent[0]["report_url"] == (
+        "https://amplify.example.com/shared-report/opaque-share-token/report.html"
+    )
+    assert sent[0]["download_url"] == (
+        "https://amplify.example.com/shared-report/opaque-share-token/download"
+    )
+
+
+def test_completion_waits_briefly_for_allure_before_queuing_email(admin, monkeypatch):
+    job = create(admin, notifications={
+        "email": {"enabled": True, "recipients": ["qa@example.com"], "on": "always"},
+    }).get_json()["job"]
+    execution_id = "execution-wait-allure"
+    conn = get_db_connection()
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, run_id, run_status)
+           VALUES (?, ?, 1, 'manual', 'manual:wait-allure', 'running', 'run-wait', 'running')""",
+        (execution_id, job["id"]),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda run_id: ({
+        "status": "completed", "outcome": "passed", "chunks": {},
+        "chunk_details": [{"status": "completed", "has_allure": False}], "run_id": run_id,
+    }, None))
+    monkeypatch.setattr(scheduler, "_shared_report_urls_enabled", lambda: True)
+    submitted = []
+    monkeypatch.setattr(scheduler.engine, "_submit_notification", lambda eid: submitted.append(eid))
+
+    assert scheduler.engine.poll_completions() == [execution_id]
+    item = next(row for row in admin.get("/api/scheduler/executions").get_json()["executions"]
+                if row["id"] == execution_id)
+    assert item["status"] == "completed" and item["notification_status"] == "waiting_report"
+    assert submitted == []
+
+
+def test_email_delivery_failure_is_persisted_separately_from_the_test_result(admin, monkeypatch):
+    body = job_body(notifications={
+        "email": {"enabled": True, "recipients": ["qa@example.com"], "on": "always"},
+    })
+    job = create(admin, **body).get_json()["job"]
+    conn = get_db_connection()
+    execution_id = "execution-smtp-error"
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, run_id, run_status, outcome,
+            notification_status, finished_at)
+           VALUES (?, ?, 1, 'manual', 'manual:smtp-error', 'completed', 'run-smtp-error',
+                   'completed', 'passed', 'sending', CURRENT_TIMESTAMP)""",
+        (execution_id, job["id"]),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("amplify_server.grid_data.get_run",
+                        lambda run_id: ({"status": "completed", "outcome": "passed", "run_id": run_id}, None))
+    from amplify_server.scheduler_email import SchedulerEmailError
+    monkeypatch.setattr(scheduler, "send_completion",
+                        lambda *args: (_ for _ in ()).throw(SchedulerEmailError("SMTP refused")))
+
+    scheduler.engine._send_notification(execution_id)
+
+    item = next(row for row in admin.get("/api/scheduler/executions").get_json()["executions"]
+                if row["id"] == execution_id)
+    assert item["status"] == "completed" and item["outcome"] == "passed"
+    assert item["notification_status"] == "failed" and item["notification_error"] == "SMTP refused"
+
+
+def test_pending_notifications_are_claimed_only_once(admin, monkeypatch):
+    job = create(admin).get_json()["job"]
+    conn = get_db_connection()
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, notification_status, finished_at)
+           VALUES ('execution-pending', ?, 1, 'manual', 'manual:pending', 'completed',
+                   'pending', CURRENT_TIMESTAMP)""",
+        (job["id"],),
+    )
+    conn.commit()
+    conn.close()
+    sent = []
+    monkeypatch.setattr(scheduler.engine, "_submit_notification",
+                        lambda execution_id, already_claimed=False: sent.append(
+                            (execution_id, already_claimed)
+                        ))
+
+    assert scheduler.engine.poll_notifications() == ["execution-pending"]
+    assert scheduler.engine.poll_notifications() == []
+    assert sent == [("execution-pending", True)]
+
+
+def test_waiting_notification_is_released_when_allure_arrives(admin, monkeypatch):
+    job = create(admin).get_json()["job"]
+    execution_id = "execution-waiting-ready"
+    conn = get_db_connection()
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, run_id, run_status,
+            notification_status, finished_at)
+           VALUES (?, ?, 1, 'manual', 'manual:waiting-ready', 'completed', 'run-ready',
+                   'completed', 'waiting_report', CURRENT_TIMESTAMP)""",
+        (execution_id, job["id"]),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda run_id: ({
+        "status": "completed",
+        "chunk_details": [{"status": "completed", "has_allure": True}],
+    }, None))
+    sent = []
+    monkeypatch.setattr(scheduler.engine, "_submit_notification",
+                        lambda execution_id, already_claimed=False: sent.append((execution_id, already_claimed)))
+
+    assert scheduler.engine.poll_notifications() == [execution_id]
+    assert sent == [(execution_id, True)]
+
+
+@pytest.mark.parametrize("notification,valid", [
+    ({"enabled": True, "recipients": [], "on": "always"}, False),
+    ({"enabled": True, "recipients": ["bad"], "on": "always"}, False),
+    ({"enabled": True, "recipients": ["qa@example.com"], "on": "sometimes"}, False),
+    ({"enabled": False, "recipients": [], "on": "always", "report_name": "Retail regression report"}, True),
+    ({"enabled": False, "recipients": [], "on": "always", "report_name": "x" * 101}, False),
+    ({"enabled": False, "recipients": [], "on": "always", "report_name": "bad\nheader"}, False),
+    ({"enabled": False, "recipients": [], "on": "failure"}, True),
+])
+def test_notification_configuration_is_validated(admin, notification, valid):
+    response = create(admin, notifications={"email": notification})
+    assert (response.status_code == 201) is valid
+
+
+def test_the_email_report_title_is_persisted_and_defaults_to_blank(admin):
+    custom = create(admin, notifications={
+        "email": {"enabled": True, "recipients": ["qa@example.com"], "on": "always",
+                  "report_name": "Retail regression report"},
+    }).get_json()["job"]
+    plain = create(admin, name="Second schedule").get_json()["job"]
+
+    assert custom["notifications"]["email"]["report_name"] == "Retail regression report"
+    assert plain["notifications"]["email"]["report_name"] == ""
+
+
+def test_background_grid_errors_are_plain_data_without_a_flask_context(data_dir, monkeypatch):
+    user = User.create("scheduler-user", "secret123")
+    monkeypatch.setattr(grid, "_coordinator_url", lambda: "http://coordinator:8000")
+    monkeypatch.setattr(grid, "coordinator_request",
+                        lambda *args, **kwargs: ({"error": "Coordinator unavailable"}, 502))
+
+    answer, status = grid.start_run_for_user(job_body()["config"], user)
+
+    assert status == 502 and "Could not check" in answer["error"]

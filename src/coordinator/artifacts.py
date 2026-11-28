@@ -5,6 +5,7 @@ imported and tested without PostgreSQL. Every setting comes from an environment 
 """
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -29,12 +30,14 @@ log = logging.getLogger("coordinator")
 REPO_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
 SHA_PATTERN = r"^[0-9a-f]{40}$"
 _REPO_RE, _SHA_RE = re.compile(REPO_PATTERN), re.compile(SHA_PATTERN)
+_TEST_DATA_RE = re.compile(r"^[0-9a-f]{32}$")
 _NAME_RE, _HEX64_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}"), re.compile(r"[0-9a-f]{64}")
 
 GROUP_BY = "browser"            # verified with Allure 3.16.0; the CLI call falls back to none
 RETENTION_SWEEP_SECONDS = 3600  # how often coordinator.py runs purge_expired()
 _WORK_MAX_AGE = 86400           # leftovers of a crashed generation are removed after a day
 _SUPERSEDED_GRACE = 300         # an older cached report of a run is pruned once this stale
+REPORT_CACHE_VERSION = "h1"    # invalidate reports generated before persistent Allure history
 _CLI_ENV_PASSTHROUGH = ("PATH", "LANG", "LC_ALL", "TZ", "NODE_OPTIONS")  # nothing else leaks in
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ABS_DIR_RE = re.compile(r"(?<![\w:/.])/(?:[^\s/'\"]+/)+")  # "/srv/x/y/file.json" -> "file.json"
@@ -46,6 +49,10 @@ def valid_repo(value: object) -> bool:
 
 def valid_sha(value: object) -> bool:
     return isinstance(value, str) and _SHA_RE.fullmatch(value) is not None
+
+
+def valid_test_data_ref(value: object) -> bool:
+    return isinstance(value, str) and _TEST_DATA_RE.fullmatch(value) is not None
 
 
 def safe_name(value: str) -> str:
@@ -79,9 +86,13 @@ class Settings:
     """Each field is read from the environment variable named like the field, upper-cased."""
 
     code_dir: Path = Path("/data/code")
+    test_data_dir: Path = Path("/data/test-data")
     allure_dir: Path = Path("/data/allure")
     report_dir: Path = Path("/data/reports")
     max_code_bytes: int = 104857600
+    max_test_data_bytes: int = 104857600
+    max_test_data_unpacked_bytes: int = 1073741824
+    max_test_data_files: int = 100000
     max_allure_bytes: int = 52428800
     max_allure_unpacked_bytes: int = 524288000
     max_allure_files: int = 20000
@@ -89,6 +100,7 @@ class Settings:
     report_timeout_seconds: float = 120
     report_concurrency: int = 1
     code_retention_days: float = 30
+    test_data_retention_days: float = 30
     allure_retention_days: float = 14
 
     @classmethod
@@ -146,7 +158,7 @@ async def _spool(chunks: AsyncIterator[bytes], directory: Path, max_bytes: int,
 
 
 class ArtifactStore:
-    """CODE_DIR/<repo>/<sha>.tar.gz and ALLURE_DIR/<run or _>/<chunk>.tar.gz, written atomically."""
+    """Immutable code/test-data archives and per-run Allure/report artifacts, written atomically."""
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -219,6 +231,60 @@ class ArtifactStore:
             os.replace(up.path, final)
         return "stored", up.size
 
+    # Grid test-data snapshots
+    def test_data_path(self, reference: str) -> Path:
+        if not valid_test_data_ref(reference):
+            raise ArtifactError(400, "Invalid Grid test-data reference")
+        return self.settings.test_data_dir / f"{reference}.tar.gz"
+
+    def test_data_file(self, reference: str) -> Optional[Tuple[Path, str]]:
+        path = self.test_data_path(reference)
+        try:
+            digest = self._checksum(path)
+        except FileNotFoundError:
+            return None
+        self._reuse(path, digest)
+        return path, digest
+
+    async def put_test_data(self, reference: str, expected_sha256: Optional[str],
+                            chunks: AsyncIterator[bytes], content_length: Optional[str]) -> Tuple[str, int]:
+        final = self.test_data_path(reference)
+        expected = (expected_sha256 or "").strip().lower()
+        if not _HEX64_RE.fullmatch(expected):
+            raise ArtifactError(400, "X-Content-SHA256 header (64 hex characters) is required")
+        up = await _spool(chunks, final.parent, self.settings.max_test_data_bytes, content_length)
+        try:
+            return await asyncio.to_thread(self._publish_test_data, final, up, expected)
+        finally:
+            up.discard()
+
+    def _publish_test_data(self, final: Path, up: Spooled, expected: str) -> Tuple[str, int]:
+        if up.sha256 != expected:
+            raise ArtifactError(400, "Checksum mismatch: body SHA-256 differs from X-Content-SHA256")
+        try:
+            walk_tar(up.path, self.settings.max_test_data_files, self.settings.max_test_data_unpacked_bytes)
+        except ValueError as exc:
+            raise ArtifactError(400, f"Invalid Grid test-data archive: {exc}") from None
+        with self._publish_lock:
+            if final.exists():
+                if self._checksum(final) == up.sha256:
+                    self._reuse(final, up.sha256)
+                    return "exists", up.size
+                raise ArtifactError(409, "Grid test-data reference is already stored with different content")
+            os.replace(up.path, final)
+        return "stored", up.size
+
+    def delete_test_data(self, reference: Optional[str]) -> bool:
+        if not reference:
+            return False
+        try:
+            path = self.test_data_path(reference)
+            path.unlink()
+            self._sums.pop(str(path), None)
+            return True
+        except (ArtifactError, FileNotFoundError):
+            return False
+
     # Raw Allure results
     def allure_path(self, run_id: Optional[str], chunk_id: str) -> Path:
         return self.settings.allure_dir / (safe_name(run_id) if run_id else "_") / f"{safe_name(chunk_id)}.tar.gz"
@@ -282,8 +348,9 @@ class ArtifactStore:
         s, day = self.settings, 86400
         removed = {
             "code": _purge(s.code_dir, now - s.code_retention_days * day),
+            "test_data": _purge(s.test_data_dir, now - s.test_data_retention_days * day),
             "allure": _purge(s.allure_dir, now - s.allure_retention_days * day),
-            "reports": _purge(s.report_dir, now - s.allure_retention_days * day, skip=(".work",)),
+            "reports": _purge(s.report_dir, now - s.allure_retention_days * day, skip=(".work", "history")),
         }
         work = s.report_dir / ".work"
         if work.is_dir():
@@ -358,6 +425,17 @@ class ReportService:
     def __init__(self, settings: Settings, store: ArtifactStore):
         self.settings, self.store = settings, store
         self._slots = asyncio.Semaphore(settings.report_concurrency)
+        self._history_locks: Dict[str, threading.Lock] = {}
+        self._history_locks_guard = threading.Lock()
+
+    def _history_path(self, scope: str) -> Path:
+        name = scope if isinstance(scope, str) and scope else "shared"
+        return self.settings.report_dir / "history" / safe_name(name) / "allure3-history.jsonl"
+
+    def _history_lock(self, scope: str) -> threading.Lock:
+        key = safe_name(scope) if isinstance(scope, str) and scope else "shared"
+        with self._history_locks_guard:
+            return self._history_locks.setdefault(key, threading.Lock())
 
     def _cache_path(self, run_id: str, key: str) -> Path:
         return self.settings.report_dir / safe_name(run_id) / f"{key}.html"
@@ -365,8 +443,13 @@ class ReportService:
     def info(self, run_id: str) -> Dict[str, object]:
         """Cheap status; never generates."""
         archives = self.store.list_allure(run_id)
-        cached = bool(archives) and self._cache_path(run_id, archive_key(archives)).is_file()
+        key = self._report_key(archives)
+        cached = bool(archives) and self._cache_path(run_id, key).is_file()
         return {"available": bool(archives), "chunks_with_allure": len(archives), "cached": cached}
+
+    @staticmethod
+    def _report_key(archives: List[Tuple[str, Path, os.stat_result]]) -> str:
+        return f"{archive_key(archives)}-{REPORT_CACHE_VERSION}" if archives else ""
 
     def _cli_argv(self) -> List[str]:
         argv = shlex.split(self.settings.allure3_bin) or ["allure"]
@@ -378,12 +461,13 @@ class ReportService:
             raise ArtifactError(503, "Allure CLI is not installed on the coordinator")
         return argv
 
-    async def render(self, run_id: str, if_none_match: Optional[str] = None) -> Report:
+    async def render(self, run_id: str, if_none_match: Optional[str] = None,
+                     history_scope: str = "shared") -> Report:
         """The run's report (cached or freshly generated); path is None for a 304."""
         archives = await asyncio.to_thread(self.store.list_allure, run_id)
         if not archives:
             raise ArtifactError(404, "No Allure data for this run")
-        key = archive_key(archives)
+        key = self._report_key(archives)
         if etag_matches(if_none_match, key):
             return Report(key, None)
         cached = self._cache_path(run_id, key)
@@ -395,22 +479,22 @@ class ReportService:
         except asyncio.TimeoutError:
             raise ArtifactError(503, "Report generator is busy, retry shortly", {"Retry-After": "5"}) from None
         # The slot is freed when the thread finishes, even if this request is cancelled meanwhile.
-        task = asyncio.ensure_future(asyncio.to_thread(self._build, run_id, argv))
+        task = asyncio.ensure_future(asyncio.to_thread(self._build, run_id, argv, history_scope))
         task.add_done_callback(lambda t: (self._slots.release(), t.cancelled() or t.exception()))
         return await asyncio.shield(task)
 
-    def _build(self, run_id: str, argv: List[str]) -> Report:
+    def _build(self, run_id: str, argv: List[str], history_scope: str = "shared") -> Report:
         archives = self.store.list_allure(run_id)  # re-read: chunks may have arrived while queued
         if not archives:
             raise ArtifactError(404, "No Allure data for this run")
-        key = archive_key(archives)
+        key = self._report_key(archives)
         final = self._cache_path(run_id, key)
         if final.is_file():
             return Report(key, final)
         archives = self.store.refresh_allure(run_id, archives)  # being used: keep them past the sweep
         if not archives:
             raise ArtifactError(404, "No Allure data for this run")
-        key = archive_key(archives)
+        key = self._report_key(archives)
         final = self._cache_path(run_id, key)
         s = self.settings
         (s.report_dir / ".work").mkdir(parents=True, exist_ok=True)
@@ -426,19 +510,49 @@ class ReportService:
                 raise ArtifactError(502, "Report generation failed: results could not be unpacked") from None
             if not files:
                 raise ArtifactError(404, "No Allure data for this run")
-            self._run_cli(argv, work, safe_name(run_id))
-            index = work / "out" / "index.html"
-            if not index.is_file() or index.stat().st_size == 0:
-                raise ArtifactError(502, "Report generation failed: the Allure CLI produced no report")
-            strip_analytics(index)                       # Allure 3 bakes Google Tag Manager into every report
-            final.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(index, final)
+            with self._history_lock(history_scope):
+                history = self._prepare_history(self._history_path(history_scope), work, run_id)
+                self._run_cli(argv, work, safe_name(run_id), history)
+                index = work / "out" / "index.html"
+                if not index.is_file() or index.stat().st_size == 0:
+                    raise ArtifactError(502, "Report generation failed: the Allure CLI produced no report")
+                strip_analytics(index)                   # Allure 3 bakes Google Tag Manager into every report
+                final.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(index, final)
+                if history.exists():
+                    destination = self._history_path(history_scope)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.replace(history, destination)
+                    except BaseException:
+                        final.unlink(missing_ok=True)
+                        raise
             self._prune_superseded(final)
             return Report(key, final)
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
-    def _run_cli(self, argv: List[str], work: Path, name: str) -> None:
+    def _prepare_history(self, source: Path, work: Path, run_id: str) -> Path:
+        """Copy valid prior runs into the work file, replacing any earlier version of this run."""
+        base = work / "history-base.jsonl"
+        if not source.is_file():
+            return work / "history.jsonl"
+        with source.open("r", encoding="utf-8") as incoming, base.open("w", encoding="utf-8") as outgoing:
+            for line in incoming:
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    log.warning("Ignored one invalid Allure history entry")
+                    continue
+                if not isinstance(item, dict):
+                    log.warning("Ignored one invalid Allure history entry")
+                    continue
+                if item.get("name") == run_id:
+                    continue
+                outgoing.write(json.dumps(item, separators=(",", ":"), ensure_ascii=False) + "\n")
+        return work / "history.jsonl"
+
+    def _run_cli(self, argv: List[str], work: Path, name: str, history: Path) -> None:
         """allure awesome <results> --output <out> --single-file --report-name <name> [--config | --group-by].
 
         Preferred: --config with one Allure environment per browser (report_environments.py). Fail soft: if that
@@ -449,13 +563,18 @@ class ReportService:
             (work / sub).mkdir(exist_ok=True)
         deadline, tail = time.monotonic() + self.settings.report_timeout_seconds, ""
         config = write_environments_config(work / "results", work / CONFIG_NAME)
+        base_history = work / "history-base.jsonl"
         for extra in ([["--config", str(config)]] if config else []) + [["--group-by", GROUP_BY], []]:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ArtifactError(504, "Report generation timed out")
             shutil.rmtree(work / "out", ignore_errors=True)
+            if base_history.exists():
+                shutil.copy2(base_history, history)
+            else:
+                history.unlink(missing_ok=True)
             cmd = [*argv, "awesome", str(work / "results"), "--output", str(work / "out"),
-                   "--single-file", "--report-name", name, *extra]
+                   "--single-file", "--report-name", name, "--history-path", str(history), *extra]
             try:
                 proc = subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -473,6 +592,36 @@ class ReportService:
                 return
             tail = _error_tail(stderr, stdout)
         raise ArtifactError(502, f"Report generation failed: {tail}")
+
+    def forget(self, run_id: str, history_scope: str = "shared") -> bool:
+        """Remove one run from the scoped history JSONL, leaving all other runs intact."""
+        source = self._history_path(history_scope)
+        with self._history_lock(history_scope):
+            if not source.is_file():
+                return False
+            source.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(prefix=".history-", suffix=".jsonl", dir=source.parent)
+            removed = False
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as outgoing, source.open("r", encoding="utf-8") as incoming:
+                    for line in incoming:
+                        try:
+                            item = json.loads(line)
+                        except json.JSONDecodeError:
+                            log.warning("Ignored one invalid Allure history entry")
+                            continue
+                        if not isinstance(item, dict):
+                            log.warning("Ignored one invalid Allure history entry")
+                            continue
+                        if item.get("name") == run_id:
+                            removed = True
+                            continue
+                        outgoing.write(json.dumps(item, separators=(",", ":"), ensure_ascii=False) + "\n")
+                os.replace(temporary, source)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
+            return removed
 
     def _prune_superseded(self, current: Path) -> None:
         """Drop older cached reports of the run (stale ones only: a reader may still hold one)."""

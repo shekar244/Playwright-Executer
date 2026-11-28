@@ -66,12 +66,14 @@
   {% endif %}
   <button type="button" class="tab-btn" id="navbtn-insights" onclick="switchTab('insights')"><span class="tab-icon">📈</span>Jira Hub</button>
   <button type="button" class="tab-btn" id="navbtn-tools" onclick="switchTab('tools')"><span class="tab-icon">⚙️</span>Config</button>
+  <button type="button" class="tab-btn" id="navbtn-scheduler" onclick="switchTab('scheduler')"><span class="tab-icon">🗓️</span>Scheduler</button>
 </nav>
 
 {% include 'partials/executor.html' %}
 {% include 'partials/repository.html' %}
 {% include 'partials/dashboard.html' %}
 {% include 'partials/grid.html' %}
+{% include 'partials/scheduler.html' %}
 {% include 'partials/testmanagement.html' %}
 {% include 'partials/testdata.html' %}
 {% if user.is_admin %}
@@ -157,7 +159,7 @@ function setRunning(running) {
 function switchTab(tab) {
   const btn = document.getElementById('navbtn-' + tab);
   if (!btn || btn.style.display === 'none') return;   // hidden by an admin, or not available to this user
-  const pages = ['executor','repository','tools','dashboard','grid','zephyr','testdata','filemanager','insights'];
+  const pages = ['executor','repository','tools','dashboard','grid','scheduler','zephyr','testdata','filemanager','insights'];
   pages.forEach(p => {
     const el = document.getElementById('page-' + p);
     if (el) {
@@ -173,6 +175,7 @@ function switchTab(tab) {
   if (tab === 'tools')       { switchCfgTab(_visibleCfgTab()); loadTools(); loadFeatures(); loadZephyrConfig(); loadMappingConfig(); }
   if (tab === 'dashboard')   loadDashboard();
   if (tab === 'grid')        loadGrid();
+  if (tab === 'scheduler')   loadScheduler();
   if (tab === 'repository')  loadRepository();
   if (tab === 'zephyr')      { loadZephyrConfig(); _updateZephyrContextBanners(); loadZephyrStatuses(); }
   if (tab === 'testdata')    initTestData();
@@ -405,6 +408,7 @@ init();
 <script src="/static/js/dashboard.js"></script>
 <script src="/static/js/grid.js"></script>
 <script src="/static/js/grid_picker.js"></script>
+<script src="/static/js/scheduler.js"></script>
 <script src="/static/js/repository.js"></script>
 <script src="/static/js/testmanagement.js"></script>
 <script src="/static/js/testdata.js"></script>

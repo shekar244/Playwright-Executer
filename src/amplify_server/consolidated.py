@@ -25,6 +25,7 @@ GRID, LOCAL = "grid", "local"
 SOURCES = ("all", GRID, LOCAL)
 LOCAL_ENV = "local"
 COUNT_KEYS = ("passed", "failed", "broken", "skipped")
+TEST_STATUSES = ("passed", "failed", "skipped")
 GRID_LIST_LIMIT = 200      # the most runs the coordinator will list in one call (it has no offset)
 MAX_GRID_RUNS = 100        # newest Grid runs examined per request (each needs one detail call)
 MAX_RUN_ROWS = 200         # rows returned in the runs table
@@ -38,6 +39,8 @@ class Filters:
     environment: str = ""
     browser: str = ""
     pod: str = ""
+    test_status: str = ""
+    test_search: str = ""
     start_ms: int | None = None         # inclusive, UTC epoch ms
     end_ms: int | None = None           # exclusive
     tz_minutes: int = 0                 # JS getTimezoneOffset(): minutes UTC is ahead of the user's clock
@@ -49,7 +52,8 @@ class Filters:
 
     def echo(self) -> dict:
         return {"source": self.source, "environment": self.environment, "browser": self.browser,
-                "pod": self.pod, "start_ms": self.start_ms, "end_ms": self.end_ms}
+                "pod": self.pod, "test_status": self.test_status, "test_search": self.test_search,
+                "start_ms": self.start_ms, "end_ms": self.end_ms}
 
 
 # ── Reading the request ───────────────────────────────────────────────────────
@@ -94,8 +98,13 @@ def parse_filters(args: Mapping, now_ms: int) -> Filters:
     if tz_name and not _ZONE_NAME.match(tz_name):
         raise ValueError("tzname must be a time zone name like Europe/London")
 
+    test_status = _text(args, "status").lower()
+    if test_status and test_status not in TEST_STATUSES:
+        raise ValueError(f"status must be one of: {', '.join(TEST_STATUSES)}")
     f = Filters(source=source, environment=_text(args, "env"), browser=_text(args, "browser").lower(),
-                pod=_text(args, "pod"), tz_minutes=tz, tz_name=tz_name)
+                pod=_text(args, "pod"), test_status=test_status,
+                test_search=str(args.get("test", "") or "").strip()[:300],
+                tz_minutes=tz, tz_name=tz_name)
 
     days = _text(args, "days")
     if days:
@@ -124,6 +133,9 @@ def parse_filters(args: Mapping, now_ms: int) -> Filters:
 
 _num = pc.count            # test counts: whole numbers >= 0, anything else 0 (see payload_coerce)
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")     # the coordinator's ids; also the tail of a URL path
+def _run_environment(data: Mapping) -> str:
+    """Environment metadata explicitly stored by the coordinator for new runs only."""
+    return pc.text(data.get("environment")).strip().lower()
 
 
 def normalize_grid_run(detail: Mapping) -> dict:
@@ -154,7 +166,8 @@ def normalize_grid_run(detail: Mapping) -> dict:
             "has_log": c.get("status") == "completed", "has_allure": c.get("has_allure") is True})
     # The run's Allure report is built from its chunks' raw results: it exists once any chunk uploaded some.
     return {"id": pc.text(detail.get("run_id")), "source": GRID, "started_ms": pc.iso_to_ms(detail.get("created_at")),
-            "environment": pc.text(detail.get("environment")), "requested_by": pc.text(detail.get("requested_by")),
+            "environment": _run_environment(detail),
+            "requested_by": pc.text(detail.get("requested_by")),
             "repo": pc.text(detail.get("repo")), "sha": pc.text(detail.get("sha")),
             "has_report": any(c["has_allure"] for c in chunks), "chunks": chunks}
 
@@ -206,11 +219,43 @@ def filter_runs(runs: Iterable[dict], f: Filters, *, with_pod: bool = True) -> l
             continue
         if not _in_time(run, f) or (f.environment and run["environment"] != f.environment):
             continue
-        chunks = [c for c in run["chunks"]
-                  if (not f.browser or c["browser"] == f.browser) and (not (with_pod and f.pod) or c["pod"] == f.pod)]
+        chunks = []
+        test_filtering = bool(f.test_status or f.test_search)
+        search = f.test_search.lower()
+        for original in run["chunks"]:
+            if (f.browser and original["browser"] != f.browser) \
+                    or (with_pod and f.pod and original["pod"] != f.pod):
+                continue
+            chunk = original
+            if test_filtering:
+                tests = [
+                    test for test in original.get("tests", [])
+                    if (not search or search in pc.text(test.get("name")).lower())
+                    and (not f.test_status or _test_status(test.get("outcome")) == f.test_status)
+                ]
+                if not tests:
+                    continue
+                counts = {key: 0 for key in COUNT_KEYS}
+                for test in tests:
+                    outcome = _test_status(test.get("outcome"))
+                    if outcome in COUNT_KEYS:
+                        counts[outcome] += 1
+                chunk = {**original, "tests": tests, **counts}
+            chunks.append(chunk)
         if chunks:
             out.append({**run, "chunks": chunks})
     return out
+
+
+def _test_status(value) -> str:
+    outcome = pc.text(value).lower()
+    if outcome == "passed":
+        return "passed"
+    if outcome in ("failed", "broken", "error"):
+        return "failed"
+    if outcome == "skipped":
+        return "skipped"
+    return "unknown"
 
 
 # ── Roll-ups ──────────────────────────────────────────────────────────────────
@@ -261,6 +306,64 @@ def summarize_run(run: Mapping) -> dict:
             "totals": _sum_counts(chunks), "duration_s": _duration_s(run), "chunks": len(chunks),
             "requested_by": run.get("requested_by", ""), "repo": run.get("repo", ""), "sha": run.get("sha", ""),
             "has_report": bool(run.get("has_report")), "has_logs": any(c["has_log"] for c in chunks)}
+
+
+def test_report_rows(runs: Iterable[Mapping]) -> list[dict]:
+    """Aggregate per-test results across runs for a searchable report index."""
+    grouped = {}
+    for run in runs:
+        for chunk in run.get("chunks", []):
+            for test in chunk.get("tests", []):
+                name = pc.text(test.get("name"))
+                if not name:
+                    continue
+                row = grouped.setdefault(name, {
+                    "name": name, "runs": 0, "executions": 0, "passed": 0, "failed": 0,
+                    "broken": 0, "skipped": 0, "unknown": 0, "browsers": set(), "sources": set(),
+                    "last_run_ms": None, "last_run_id": "", "last_source": "",
+                    "last_outcome": "", "last_duration_s": None, "last_uid": "",
+                    "has_report": False, "run_reports": [],
+                    "run_ids": set(),
+                })
+                raw_outcome = pc.text(test.get("outcome")).lower() or "unknown"
+                outcome = _test_status(raw_outcome)
+                key = outcome if outcome in ("passed", "failed", "skipped") else "unknown"
+                row[key] += 1
+                row["executions"] += 1
+                browser = pc.text(chunk.get("browser")).lower()
+                if browser:
+                    row["browsers"].add(browser)
+                row["sources"].add(pc.text(run.get("source")) or "")
+                row["has_report"] = row["has_report"] or bool(test.get("has_report")) or bool(run.get("has_report"))
+                started = run.get("started_ms")
+                if started is not None and (row["last_run_ms"] is None or started >= row["last_run_ms"]):
+                    row.update(
+                        last_run_ms=started, last_run_id=pc.text(run.get("id")),
+                        last_source=pc.text(run.get("source")), last_outcome=outcome,
+                        last_duration_s=pc.duration(test.get("duration_s")),
+                        last_uid=pc.text(test.get("uid")),
+                    )
+                row["run_ids"].add((pc.text(run.get("source")), pc.text(run.get("id"))))
+                if run.get("has_report") or test.get("has_report"):
+                    ref = {
+                        "run_id": pc.text(run.get("id")), "source": pc.text(run.get("source")),
+                        "uid": pc.text(test.get("uid")), "started_ms": started,
+                        "browser": browser, "outcome": outcome, "duration_s": pc.duration(test.get("duration_s")),
+                    }
+                    if ref not in row["run_reports"]:
+                        row["run_reports"].append(ref)
+    out = []
+    for row in grouped.values():
+        row["browsers"] = sorted(filter(None, row.pop("browsers")))
+        row["sources"] = sorted(filter(None, row.pop("sources")))
+        row["run_reports"].sort(key=lambda item: item["started_ms"] or 0, reverse=True)
+        row["run_reports"] = row["run_reports"][:50]
+        row["runs"] = len(row.pop("run_ids"))
+        row["pass_rate"] = (
+            round(100 * row["passed"] / row["executions"]) if row["executions"] else None
+        )
+        out.append(row)
+    return sorted(out, key=lambda row: (-int(row["last_run_ms"] or 0), row["name"]))
 
 
 def _day(ms: int, zone) -> str:
@@ -350,7 +453,7 @@ def build_overview(*, grid_list: list[dict], fetch_grid_details: Callable[[list[
         if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
             return None                                             # not an id we could ask the coordinator about
         return {"id": run_id, "source": GRID, "started_ms": pc.iso_to_ms(run.get("created_at")),
-                "environment": pc.text(run.get("environment")),
+                "environment": _run_environment(run),
                 "chunks": [{"browser": b.lower(), "pod": ""} for b in pc.texts(run.get("browsers"))]}
 
     time_source = Filters(source=f.source, start_ms=f.start_ms, end_ms=f.end_ms)
@@ -394,6 +497,7 @@ def build_overview(*, grid_list: list[dict], fetch_grid_details: Callable[[list[
         "by_environment": _by(in_view, lambda run, c: run["environment"]),
         "by_day": trend_by_day(in_view, f.zone),
         "pods": pod_stats(before_pod),
+        "test_reports": test_report_rows(in_view[:MAX_RUN_ROWS]),
         "runs": rows, "can_delete_runs": can_delete_runs, "truncated": len(in_view) > MAX_RUN_ROWS,
         "grid_runs_examined": len(grid_runs),
         "grid_runs_skipped": max(0, len(wanted) - len(grid_runs)),      # listed but couldn't be read
@@ -414,7 +518,10 @@ def chunk_state(run: Mapping, chunk: Mapping) -> str:
 
 def build_run_detail(run: Mapping, filters: Filters) -> dict:
     """One run with its chunks (browser, pod, per-test results) — the drill-down."""
-    shown = filter_runs([run], Filters(browser=filters.browser, pod=filters.pod))
+    shown = filter_runs([run], Filters(
+        browser=filters.browser, pod=filters.pod,
+        test_status=filters.test_status, test_search=filters.test_search,
+    ))
     if not shown:
         return {"run": None, "chunks": [], "hidden_chunks": len(run["chunks"])}
     view = shown[0]

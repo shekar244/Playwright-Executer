@@ -68,15 +68,26 @@ function makeContext(files) {
       id, innerHTML: '', textContent: '', value: '', checked: false, disabled: false, hidden: false, href: '', src: '', open: false,
       style: {}, dataset: {}, options: [], className: '',
       classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-      addEventListener() {}, appendChild() {}, remove() {}, scrollIntoView() {}, focus() {}, select() {},
+      children: [],
+      addEventListener() {}, appendChild(child) { this.children.push(child); },
+      append(...children) { this.children.push(...children); }, replaceChildren(...children) { this.children = [...children]; },
+      contains(node) { return this.children.includes(node); },
+      remove() {}, scrollIntoView() {}, focus() {}, select() {},
       getAttribute: (name) => attributes[name] ?? null,
       setAttribute: (name, value) => { attributes[name] = String(value); },
       querySelectorAll: () => [], querySelector: () => null, closest: () => null, matches: () => false,
       get parentElement() { return make('parent'); }, getContext: () => ({}),
     };
   };
+  const descendants = (node) => (node?.children || []).flatMap(child => [child, ...descendants(child)]);
   const document = {
-    getElementById: (id) => (els[id] ||= make(id)), querySelectorAll: () => [], hidden: false, body: make('body'),
+    getElementById: (id) => (els[id] ||= make(id)),
+    querySelectorAll: (selector) => {
+      if (selector === '#schedArgs [data-sched-arg]') {
+        return descendants(els.schedArgs).filter(node => node.dataset?.schedArg);
+      }
+      return [];
+    }, hidden: false, body: make('body'),
     createElement: () => make('created'), contains: () => true, activeElement: null, execCommand: () => false,
     addEventListener: (type, fn) => { listeners[type] = fn; },
   };
@@ -245,6 +256,10 @@ function checkDashboard() {
   load(ctx, 'dashboard.js');
   evalIn(ctx, "_dEl('dashPodToggle').setAttribute('aria-expanded', 'false')");
   evalIn(ctx, "_dEl('dashPodView').hidden = true");
+  evalIn(ctx, "_dEl('dashRunToggle').setAttribute('aria-expanded', 'false')");
+  evalIn(ctx, "_dEl('dashRunView').hidden = true");
+  evalIn(ctx, "_dEl('dashTestReportToggle').setAttribute('aria-expanded', 'false')");
+  evalIn(ctx, "_dEl('dashTestReportView').hidden = true");
   evalIn(ctx, 'dashTogglePods()');
   if (els.dashPodToggle.getAttribute('aria-expanded') !== 'true' || els.dashPodView.hidden
       || els.dashPodToggle.textContent !== '▼ Collapse') {
@@ -256,6 +271,12 @@ function checkDashboard() {
     problems.push('dashboard pods: collapse did not hide the pod view');
   }
   const n = H0;                                        // a number field that holds markup
+  evalIn(ctx, `Object.assign(_dash.f, ${JSON.stringify({ status: 'failed', test: H0, env: H1, browser: H2, pod: H3 })})`);
+  const filterQuery = evalIn(ctx, '_dashQuery().toString()');
+  if (!filterQuery.includes('status=failed') || !filterQuery.includes('test=')
+      || !filterQuery.includes('env=')) {
+    problems.push(`dashboard filters: test status/search/environment were not sent: ${filterQuery}`);
+  }
   evalIn(ctx, `_renderPods(${JSON.stringify([
     { pod: H0, browser: H1, runs: n, chunks: n, tests: n, passed: n, failed: n, last_ms: n },
     { pod: H2, browser: null, runs: 1, chunks: 1, tests: 3, passed: 2, failed: 1, last_ms: 1700000000000 }])})`);
@@ -264,6 +285,11 @@ function checkDashboard() {
       totals: { passed: n, failed: n, broken: n, skipped: n }, repo: H5, sha: H0, has_report: true },
     { id: H1, source: 'grid', started_ms: 1700000000000, environment: null, browsers: [], status: 'passed', duration_s: 3,
       pods: [], totals: { passed: 1, failed: 0, broken: 0, skipped: 0 }, repo: '', sha: '', has_report: false }])})`);
+  evalIn(ctx, `_renderTestReports(${JSON.stringify([
+    { name: H0, last_outcome: H1, last_duration_s: n, browsers: [H0, H1], runs: 2, executions: 3,
+      passed: 1, failed: 1, broken: 0, pass_rate: 33, last_run_ms: n, last_run_id: H2,
+      run_reports: [{ run_id: H3, source: H4, uid: H0, browser: H1, outcome: H2 }] },
+  ])})`);
   evalIn(ctx, '_dash.canDeleteRuns = true');
   evalIn(ctx, `_renderRuns(${JSON.stringify([
     { id: H3, source: H0, started_ms: 1700000000000, environment: H1, browsers: [H0], status: H4, duration_s: 3,
@@ -280,7 +306,8 @@ function checkDashboard() {
   evalIn(ctx, `_dash.logs = { stdout: '', stderr: '', tests: ${JSON.stringify([{ nodeid: H0, outcome: H1, duration: n, message: H2 },
     { nodeid: H3, outcome: H4, duration: [1], message: { a: 1 } }])} }; dashLogTab('tests')`);
 
-  const parts = { pods: els.dashPodBody.innerHTML, runs: els.dashRunBody.innerHTML, kpis: els.dashKpis.innerHTML,
+  const parts = { pods: els.dashPodBody.innerHTML, runs: els.dashRunBody.innerHTML,
+    testReports: els.dashTestReportBody.innerHTML, kpis: els.dashKpis.innerHTML,
     banner: els.dashBanner.innerHTML, chips: els.dashChips.innerHTML, filters: els.dfEnv.innerHTML + els.dfBrowser.innerHTML + els.dfPod.innerHTML,
     chunks: els.dashChunkBody.innerHTML, logTests: els.dashLogTests.innerHTML };
   for (const [name, html] of Object.entries(parts)) {
@@ -288,12 +315,77 @@ function checkDashboard() {
     audit(html, `dashboard ${name}`);
     if (name !== 'chips') mustContainEscaped(html, `dashboard ${name}`);
   }
+  els.dashRunToggle.setAttribute('aria-expanded', 'false');
+  els.dashRunView.hidden = true;
+  evalIn(ctx, 'dashToggleRuns()');
+  if (els.dashRunToggle.getAttribute('aria-expanded') !== 'true' || els.dashRunView.hidden
+      || els.dashRunToggle.textContent !== '▼ Collapse') {
+    problems.push('dashboard runs: expand did not reveal the run view');
+  }
+  evalIn(ctx, 'dashToggleRuns()');
+  if (els.dashRunToggle.getAttribute('aria-expanded') !== 'false' || !els.dashRunView.hidden
+      || els.dashRunToggle.textContent !== '▶ Expand') {
+    problems.push('dashboard runs: collapse did not hide the run view');
+  }
+  evalIn(ctx, 'dashToggleTestReports()');
+  if (els.dashTestReportToggle.getAttribute('aria-expanded') !== 'true' || els.dashTestReportView.hidden
+      || els.dashTestReportToggle.textContent !== '▼ Collapse') {
+    problems.push('dashboard test reports: expand did not reveal the report view');
+  }
+  evalIn(ctx, 'dashToggleTestReports()');
+  if (els.dashTestReportToggle.getAttribute('aria-expanded') !== 'false' || !els.dashTestReportView.hidden
+      || els.dashTestReportToggle.textContent !== '▶ Expand') {
+    problems.push('dashboard test reports: collapse did not hide the report view');
+  }
+}
+
+function checkScheduler() {
+  const [H0, H1, H2, H3] = HOSTILE_TEXT;
+  const { ctx, els } = makeContext({ respond: () => json({}) });
+  load(ctx, 'scheduler.js');
+  evalIn(ctx, `_sJobs = ${JSON.stringify([
+    { id: H0, name: H1, enabled: true, calendar: { enabled: true, timezone: H2, weekdays: [0], times: ['09:00'] },
+      hook: { enabled: true, has_secret: true, token_hint: H3 }, config: { tests: [H0] }, next_run: '2026-11-25T09:00:00+00:00' }
+  ])}; _sRenderList();`);
+  evalIn(ctx, `_sExecutions = ${JSON.stringify([
+    { id: H2, job_name: H0, trigger_type: H1, created_at: '2026-11-25T09:00:00+00:00',
+      status: 'completed', run_id: H2, run_status: 'completed', error: H3,
+      notification_status: 'failed', notification_error: H3 }
+  ])}; _sRenderExecutions();`);
+  const text = (node) => [node?.textContent || '', ...(node?.children || []).map(text)].join('');
+  if (!text(els.schedList).includes(H1)) problems.push('scheduler list: hostile schedule name was not rendered as text');
+  if (!text(els.schedExecutionBody).includes(H3)) problems.push('scheduler executions: hostile error was not rendered as text');
+  if (!text(els.schedExecutionBody).includes(H2)) problems.push('scheduler executions: execution id was not rendered as text');
+  if (!text(els.schedExecutionBody).includes('View report')) {
+    problems.push('scheduler executions: completed Grid runs have no report action');
+  }
+  if ((els.schedList.children || []).some(node => node.innerHTML)) problems.push('scheduler list: unexpected HTML rendering');
+  evalIn(ctx, `_sArgDefs = ${JSON.stringify([
+    { flag: '--env', label: H0, kind: 'choice', style: 'separate', values: ['int', 'prod'], default: 'int' },
+    { flag: '--hidden', label: 'Hidden option', kind: 'choice', style: 'separate',
+      values: ['fixed'], default: 'fixed', visible: false },
+  ])}; _sRenderArgs({ '--env': 'prod' }); _sUpdatePreview();`);
+  const argsText = text(els.schedArgs);
+  if (!argsText.includes(H0) || !els.schedArgs.children.length) {
+    problems.push('scheduler args: visible Grid arguments were not rendered');
+  }
+  if (argsText.includes('Hidden option')) problems.push('scheduler args: hidden Grid arguments became visible');
+  if (els.schedConfigPreview.textContent !== '0 test selections · coordinator default browser · pytest --env prod') {
+    problems.push('scheduler args: the selected pytest option was not included in the preview');
+  }
+  const envSelect = els.schedArgs.children[0]?.children.find(node => node.dataset?.schedArg === '--env');
+  if (!envSelect || envSelect.style.width !== '16ch' || envSelect.style.maxWidth !== '100%') {
+    problems.push(`scheduler args: choice width was not sized from its values (${JSON.stringify({
+      found: !!envSelect, width: envSelect?.style.width, maxWidth: envSelect?.style.maxWidth,
+    })})`);
+  }
 }
 
 (async () => {
   try {
     await checkGrid();
     checkDashboard();
+    checkScheduler();
   } catch (e) {
     problems.push(`the check itself crashed: ${e && e.stack || e}`);
   }

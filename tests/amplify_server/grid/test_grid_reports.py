@@ -84,13 +84,24 @@ def test_a_grid_runs_report_opens_inside_the_app(admin, coordinator, data_dir):
     r = link(admin)
     assert r.status_code == 200
     out = r.get_json()
-    assert set(out) == {"url", "title", "file"} and out["file"] == "report.html" and "run-1" in out["title"]
+    assert set(out) == {"url", "share_url", "download_url", "share_expires_at", "title", "file"}
+    assert out["file"] == "report.html" and "run-1" in out["title"]
     assert out["url"].startswith("/rv/") and out["url"].endswith("/report.html")
     page = admin.get(out["url"])
     assert page.status_code == 200 and page.data == HTML
     assert page.headers["Cache-Control"] == "no-store" and page.headers["X-Content-Type-Options"] == "nosniff"
     assert page.headers["Content-Security-Policy"] == report_viewer.SANDBOX_CSP          # untrusted: sandboxed
     assert (cache(data_dir) / "run-1" / "etag-one" / "report.html").read_bytes() == HTML
+
+
+def test_a_grid_report_share_is_sandboxed_without_a_login(app, admin, coordinator):
+    out = link(admin).get_json()
+    page = app.test_client().get(out["share_url"])
+
+    assert page.status_code == 200 and page.data != b""
+    assert page.headers["Content-Security-Policy"] == report_viewer.SANDBOX_CSP
+    assert "allow-same-origin" not in page.headers["Content-Security-Policy"]
+    assert page.headers["X-Robots-Tag"] == "noindex, nofollow, noarchive"
 
 
 def test_the_token_goes_only_in_the_header(admin, coordinator, data_dir):

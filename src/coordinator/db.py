@@ -32,6 +32,7 @@ class TestRunRecord(Base):
     requested_by = Column(String, nullable=True)
     repo = Column(String, nullable=True)  # code snapshot the run's tests execute from
     sha = Column(String, nullable=True)
+    test_data_ref = Column(String, nullable=True)
     pytest_args = Column(JSON, nullable=True)  # [{"flag", "style", "value"}]: extra pytest options of the run
     created_at = Column(DateTime(timezone=True), default=_utcnow, index=True)
 
@@ -52,6 +53,7 @@ class TestChunkRecord(Base):
     tests_skipped = Column(Integer, nullable=False, default=0)
     repo = Column(String, nullable=True)
     sha = Column(String, nullable=True)
+    test_data_ref = Column(String, nullable=True)
     # Per-lease secret (see leasing.py): set at lease time, kept after completion, NULL while the
     # chunk is pending. Never serialised in any response except the lease response.
     lease_token = Column(String, nullable=True)
@@ -89,6 +91,8 @@ _MIGRATIONS = [
     "ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS sha VARCHAR",
     "ALTER TABLE test_queue ADD COLUMN IF NOT EXISTS repo VARCHAR",
     "ALTER TABLE test_queue ADD COLUMN IF NOT EXISTS sha VARCHAR",
+    "ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS test_data_ref VARCHAR",
+    "ALTER TABLE test_queue ADD COLUMN IF NOT EXISTS test_data_ref VARCHAR",
     "ALTER TABLE test_queue ADD COLUMN IF NOT EXISTS lease_token VARCHAR",
     "ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS pytest_args JSON",
     "ALTER TABLE test_queue ADD COLUMN IF NOT EXISTS pytest_args JSON",

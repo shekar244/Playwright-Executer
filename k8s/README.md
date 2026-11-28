@@ -67,6 +67,8 @@ kubectl apply -n amplify -k k8s/grid-runners
 
 Add `grid-coordinator-url` and `grid-api-token` to `amplify-secrets`. The coordinator accepts `qa3`, `qa4`, `int`, `dev`, `qa`, `perf`, and `prod`.
 
+Files uploaded in **Test Data → Grid test data** remain on the Amplify PVC under the user's workspace. Each Grid run snapshots them onto the coordinator PVC, then each runner extracts its chunk copy to `/tmp/grid_test_data` and removes it afterward. No extra runner PVC is required. Deploy Amplify, coordinator and runner images together for this contract.
+
 Use `k8s/deploy-grid.sh` to build/push the coordinator and runner images and apply these manifests when a registry and namespace are configured.
 
 The first account to register becomes the admin. To promote another user later (they must have registered first):

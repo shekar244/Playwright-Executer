@@ -276,6 +276,7 @@ def test_a_run_carries_the_picked_arguments_to_the_coordinator(admin, user, coor
     assert sent["pytest_args"] == [{"flag": "--env", "style": "separate", "value": "qa3"},
                                    {"flag": "-m", "style": "separate", "value": "regression"},
                                    {"flag": "--lf", "style": "switch", "value": None}]
+    assert "environment" not in sent
 
 
 def test_environment_is_passed_only_as_an_admin_configured_pytest_option(admin, user, coordinator):
@@ -345,7 +346,7 @@ def test_environment_is_not_offered_as_coordinator_configuration(admin, user, mo
     assert "environments" not in cfg and "default_environment" not in cfg
 
 
-def test_the_coordinator_receives_no_environment_field(admin, user, coordinator):
+def test_the_coordinator_receives_environment_only_as_a_pytest_argument(admin, user, coordinator):
     admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV]})
 
     assert start(user, environment="dev", pytest_args={"--env": "int"}).status_code == 200

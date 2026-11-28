@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, Header
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .artifacts import valid_repo, valid_sha
+from .artifacts import valid_repo, valid_sha, valid_test_data_ref
 from .pytest_args import PytestArg, validate_list as validate_pytest_args
 from .config import (
     API_TOKEN, DEFAULT_BROWSER, DEFAULT_CHUNK_SIZE, POD_API_TOKEN, SUPPORTED_BROWSERS,
@@ -91,6 +91,8 @@ class RunRequest(BaseModel):
     # Code the runners run the tests from: an immutable snapshot of <repo> at <sha>.
     repo: Optional[str] = None
     sha: Optional[str] = None
+    # Opaque reference to an immutable test-data archive uploaded before this run starts.
+    test_data_ref: Optional[str] = None
     # Extra pytest options (admin-configured in Amplify, chosen per run); see pytest_args.py.
     pytest_args: List[PytestArg] = Field(default_factory=list)
 
@@ -105,6 +107,8 @@ class RunRequest(BaseModel):
             raise ValueError("Invalid repo name")
         if self.sha is not None and not valid_sha(self.sha):
             raise ValueError("sha must be 40 lowercase hex characters")
+        if self.test_data_ref is not None and not valid_test_data_ref(self.test_data_ref):
+            raise ValueError("test_data_ref must be 32 lowercase hex characters")
         return self
 
 
