@@ -55,3 +55,37 @@ with tempfile.TemporaryDirectory(prefix="edge-smoke-", dir="/tmp") as home:
         print("Edge launched:", browser.version)
         browser.close()
 PY
+
+
+
+python - <<'PY'
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(channel="msedge", headless=True)
+    print("Normal-home Edge launched:", browser.version)
+    browser.close()
+PY
+
+
+if [ -S /tmp/.X11-unix/X99 ]; then
+  DISPLAY=:99 python - <<'PY'
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(channel="msedge", headless=False)
+    print("Headed Edge launched:", browser.version)
+    browser.close()
+PY
+else
+  echo 'Live-view display :99 is not available'
+fi
+
+env HOME=/tmp XDG_CONFIG_HOME=/tmp/edge-config XDG_CACHE_HOME=/tmp/edge-cache python - <<'PY'
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(channel="msedge", headless=True)
+    print("Edge launched:", browser.version)
+    browser.close()
+PY
