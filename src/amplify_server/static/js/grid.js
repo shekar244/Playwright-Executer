@@ -211,8 +211,19 @@ async function gridStartRun() {
   if (!tests.length) { msg.className = 'grid-msg err'; msg.textContent = 'Add at least one test'; return; }
   if (!browsers.length) { msg.className = 'grid-msg err'; msg.textContent = 'Pick at least one browser'; return; }
 
+  const activeRepo = _gridRepoPath();
+  const treeLoaded = typeof _gridTree !== 'undefined' && _gridTree;
+  if (typeof _gridTreeLoading !== 'undefined' && _gridTreeLoading) {
+    msg.className = 'grid-msg err'; msg.textContent = 'Wait for the repository test picker to finish loading'; return;
+  }
+  if (treeLoaded && activeRepo && activeRepo !== _gridTreeRepo && activeRepo !== _gridTreePath) {
+    msg.className = 'grid-msg err'; msg.textContent = 'The repository changed. Reload the test picker before starting the run'; return;
+  }
+  const repoPath = activeRepo || (treeLoaded && _gridTreePath) || '';
+  if (treeLoaded && !repoPath) {
+    msg.className = 'grid-msg err'; msg.textContent = 'Could not determine the test picker repository. Reload the test picker'; return;
+  }
   const warn = document.getElementById('gridStartWarn');
-  const repoPath = _gridRepoPath();
   const payload = {
     tests, browsers,
     chunk_size: parseInt(document.getElementById('gridChunk').value, 10) || 3,

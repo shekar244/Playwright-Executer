@@ -3,7 +3,9 @@
 Read with ast, never imported; ids are pytest node ids relative to the repo root, the form the coordinator accepts.
 """
 import importlib
+import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -111,6 +113,16 @@ def test_the_endpoint_uses_the_active_repo_by_default(client, tmp_path, data_dir
 
     resp = client.get("/api/grid/test-tree")
     assert resp.get_json().get("repo") == "qe", resp.get_json()
+    assert resp.get_json().get("path") == str(repo)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_a_run_uses_the_repository_resolved_by_the_picker():
+    root = Path(__file__).resolve().parents[3]
+    script = root / "tests" / "amplify_server" / "js" / "grid_repo_selection_check.js"
+    js_dir = root / "src" / "amplify_server" / "static" / "js"
+    result = subprocess.run(["node", str(script), str(js_dir)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_amplifys_own_data_folder_and_non_repos_are_refused(client, tmp_path, data_dir):

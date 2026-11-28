@@ -7,7 +7,11 @@
 // kept as they are. Built with DOM calls: names come from the repo and are never parsed as HTML.
 
 let _gridTree = null;                 // {name, path, type, children | tests}
-let _gridTreeRepo = '';               // the repo path the tree was read from
+let _gridTreeRepo = '';               // the requested repo path
+let _gridTreePath = '';               // the server-resolved repo path
+let _gridTreeLoading = false;
+let _gridTreeRequest = 0;
+let _gridTreeRequestRepo = '';
 const _gridSel = new Map();           // file path → Set of ticked test names ('*' = the whole file, when it lists none)
 const _gridOpen = new Set();          // expanded folder / file paths
 let _gridExtra = [];                  // typed lines that are not in the tree
@@ -160,22 +164,40 @@ function _gridRenderTree() {
 
 async function gridLoadTree(force) {
   const repo = _gridRepoPath();
-  if (!force && _gridTree && repo === _gridTreeRepo) return;
+  if (!force && ((_gridTree && repo === _gridTreeRepo) || (_gridTreeLoading && repo === _gridTreeRequestRepo))) return;
   const box = document.getElementById('gridTree');
   const label = document.getElementById('gridTreeRepo');
+  const request = ++_gridTreeRequest;
+  _gridTreeRequestRepo = repo;
+  _gridTree = null;
+  _gridTreeRepo = '';
+  _gridTreePath = '';
+  _gridTreeLoading = true;
+  label.textContent = '';
   box.textContent = 'Loading the repository’s tests…';
   try {
     const data = await _gFetch('/api/grid/test-tree' + (repo ? `?repo=${encodeURIComponent(repo)}` : ''));
+    if (request !== _gridTreeRequest) return;
+    if (_gridRepoPath() !== repo) {
+      box.textContent = 'The repository changed. Reload the test picker.';
+      return;
+    }
     _gridTree = data.tree;
     _gridTreeRepo = repo;
+    _gridTreePath = typeof data.path === 'string' ? data.path.trim() : '';
     label.textContent = `— ${data.repo}@${String(data.sha || '').slice(0, 7)}${data.dirty ? ' (uncommitted changes are not sent)' : ''}`;
     if (!_gridOpen.size) _gridOpen.add(_gridTree.path);      // the top folder starts open
     _gridSelFromText();                                       // keep what was already chosen
     _gridRenderTree();
   } catch (e) {
+    if (request !== _gridTreeRequest) return;
     _gridTree = null;
+    _gridTreeRepo = '';
+    _gridTreePath = '';
     label.textContent = '';
     box.textContent = `${e.message}`;
+  } finally {
+    if (request === _gridTreeRequest) _gridTreeLoading = false;
   }
 }
 
