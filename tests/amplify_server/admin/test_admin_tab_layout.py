@@ -1,5 +1,9 @@
 """The Admin Portal displays each configuration area in a separate tab."""
 
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
 import pytest
 
 
@@ -30,3 +34,57 @@ def test_admin_portal_separates_reserved_runner_defaults_and_project_specific_py
     assert 'id="gridArgsTable"' in page
     assert "Reserved — runner-managed defaults" in page
     assert "Project-specific &amp; custom pytest arguments" in page
+
+
+def test_admins_can_configure_and_edit_a_checkbox_that_passes_an_option_with_a_value(admin):
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as driver:
+        executable = os.environ.get("PLAYWRIGHT_TEST_BROWSER_PATH", driver.chromium.executable_path)
+        if not Path(executable).is_file():
+            pytest.skip("Chromium is not installed")
+        browser = driver.chromium.launch(headless=True, executable_path=executable)
+        try:
+            page = browser.new_page()
+            def respond(route):
+                parts = urlsplit(route.request.url)
+                path = parts.path + ("?" + parts.query if parts.query else "")
+                response = (admin.post(path, json=route.request.post_data_json) if route.request.method == "POST"
+                            else admin.get(path))
+                route.fulfill(status=response.status_code, content_type=response.content_type,
+                              body=response.get_data())
+            page.route("**/*", respond)
+            page.goto("http://admin.test/admin")
+            page.locator('[data-admin-tab="grid"]').click()
+            page.get_by_text("0 arguments", exact=True).wait_for()
+            page.get_by_role("button", name="+ Add argument", exact=True).click()
+            row = page.locator("#gridArgsBody tr").first
+            row.locator("td").nth(0).locator("input").fill("SIT environment")
+            row.locator("td").nth(1).locator("input").fill("--env")
+            row.locator("td").nth(4).locator("input").fill("SIT, UAT")
+            row.locator("td").nth(4).locator("input").press("Tab")
+            row.locator("td").nth(5).locator("select").select_option("SIT")
+            row.locator("td").nth(2).locator("select").select_option("toggle")
+            assert row.locator("td").nth(4).locator("input").input_value() == "SIT"
+            assert row.locator("td").nth(5).locator("input").is_checked()
+            row.locator("td").nth(2).locator("select").select_option("choice")
+            assert row.locator("td").nth(4).locator("input").input_value() == "SIT, UAT"
+            assert row.locator("td").nth(5).locator("select").input_value() == "SIT"
+            row.locator("td").nth(5).locator("select").select_option("UAT")
+            row.locator("td").nth(2).locator("select").select_option("toggle")
+            assert row.locator("td").nth(4).locator("input").input_value() == "UAT"
+            row.locator("td").nth(4).locator("input").fill("SIT")
+            row.locator("td").nth(4).locator("input").press("Tab")
+            page.get_by_role("button", name="Save pytest arguments", exact=True).click()
+            page.wait_for_function("document.getElementById('gridArgsStatus').style.color === 'var(--green)'")
+            expected = {"flag": "--env", "label": "SIT environment", "kind": "toggle", "style": "separate",
+                        "value": "SIT", "default": True}
+            assert admin.get("/api/admin/grid/pytest-args").get_json()["arguments"] == [expected]
+            row.locator("td").nth(4).locator("input").fill("UAT")
+            row.locator("td").nth(4).locator("input").press("Tab")
+            row.locator("td").nth(5).locator("input").uncheck()
+            page.get_by_role("button", name="Save pytest arguments", exact=True).click()
+            page.wait_for_function("document.getElementById('gridArgsStatus').style.color === 'var(--green)'")
+            assert admin.get("/api/admin/grid/pytest-args").get_json()["arguments"] == [
+                dict(expected, value="UAT", default=False)]
+        finally:
+            browser.close()

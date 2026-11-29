@@ -5,9 +5,12 @@ A definition says how one pytest option is formed and where its value comes from
     {"flag": "-m", "label": "Markers", "kind": "choice", "style": "separate",
      "values": ["smoke", "regression"], "default": "smoke", "required": false}
     {"flag": "--lf", "label": "Only last failures", "kind": "switch", "default": false}
+    {"flag": "--env", "label": "SIT environment", "kind": "toggle", "style": "separate",
+     "value": "SIT", "default": true}
 
   kind   choice      — one of `values` (a dropdown in the Grid tab); "" = not passed, unless `required`
          switch      — the bare flag, on or off (a checkbox)
+         toggle      — the flag and its configured value, on or off (a checkbox)
   visible            — false keeps the saved default fixed and hides the argument from New run
   report_environment — true includes the selected value in the run's reporting environment
   style  separate → `--env qa3`   joined → `--env=qa3`   (switches are always just the flag)
@@ -29,7 +32,7 @@ MAX_ARGS = 100
 MAX_VALUE = 200
 MAX_VALUES = 50
 STYLES = ("separate", "joined", "switch")
-KINDS = ("choice", "switch")
+KINDS = ("choice", "switch", "toggle")
 FLAG = re.compile(r"^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]{0,63})$")
 RESERVED = frozenset()
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -173,10 +176,16 @@ def normalize(item) -> dict:
         raise ValueError(f"{flag}: use in reporting environment is true or false")
     if report_environment:
         out["report_environment"] = True
-    if kind == "switch":
+    if kind == "toggle":
+        value = _text(item.get("value"), f"{flag}: the value", MAX_VALUE)
+        problem = check(flag, style, value)
+        if problem:
+            raise ValueError(problem)
+        out["value"] = value
+    if kind in ("switch", "toggle"):
         default = item.get("default", False)
         if not isinstance(default, bool):
-            raise ValueError(f"{flag}: a switch's default is on (true) or off (false)")
+            raise ValueError(f"{flag}: a checkbox's default is on (true) or off (false)")
         out["default"] = default
     elif kind == "choice":
         values = item.get("values")
@@ -266,12 +275,16 @@ def resolve(definitions: list[dict], selection) -> list[dict]:
     for d in definitions:
         flag, kind, style = d["flag"], d["kind"], d["style"]
         visible = d.get("visible", True)
-        if kind == "switch":
+        if kind in ("switch", "toggle"):
             on = selection.get(flag, d.get("default", False)) if visible else d.get("default", False)
             if not isinstance(on, bool):
                 raise ValueError(f"{d['label']} is on (true) or off (false)")
             if on:
-                out.append({"flag": flag, "style": "switch", "value": None})
+                value = None if kind == "switch" else d["value"]
+                problem = check(flag, style, value)
+                if problem:
+                    raise ValueError(problem)
+                out.append({"flag": flag, "style": style, "value": value})
             continue
         else:
             value = selection.get(flag, d.get("default", "")) if visible else d.get("default", "")

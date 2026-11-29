@@ -284,17 +284,19 @@ function _sRenderArgs(values = {}) {
   const visible = _sList(_sArgDefs).filter(def => def?.visible !== false);
   visible.forEach(def => {
     const field = document.createElement('div');
-    field.className = `sched-arg sched-arg-${def.kind === 'switch' ? 'switch' : 'choice'}`;
+    field.className = `sched-arg sched-arg-${def.kind === 'choice' ? 'choice' : 'switch'}`;
     const label = document.createElement('label');
     label.textContent = `${def.label || def.flag} (${def.flag})`;
     let input;
-    if (def.kind === 'switch') {
+    if (def.kind === 'switch' || def.kind === 'toggle') {
       const wrap = document.createElement('label');
       wrap.className = 'checkbox-label';
       input = document.createElement('input');
       input.type = 'checkbox';
       input.checked = values[def.flag] === undefined ? def.default === true : values[def.flag] === true;
-      wrap.append(input, document.createTextNode(` pass ${def.flag}`));
+      const argument = def.kind === 'toggle'
+        ? (def.style === 'joined' ? `${def.flag}=${def.value}` : `${def.flag} ${def.value}`) : def.flag;
+      wrap.append(input, document.createTextNode(` pass ${argument}`));
       field.append(label, wrap);
     } else {
       input = document.createElement('select');
@@ -377,6 +379,8 @@ function _sArgWords() {
   return _sList(_sArgDefs).filter(def => def?.visible !== false).flatMap(def => {
     const value = selection[def.flag];
     if (def.kind === 'switch') return value === true ? [def.flag] : [];
+    if (def.kind === 'toggle') return value === true
+      ? (def.style === 'joined' ? [`${def.flag}=${def.value}`] : [def.flag, def.value]) : [];
     if (!value) return [];
     return def.style === 'joined' ? [`${def.flag}=${value}`] : [def.flag, String(value)];
   });

@@ -370,7 +370,9 @@
         </div>
         <div class="hint">The pytest options your project passes to runner pods, and the values users may pick for them
           in the Grid tab's <strong>New run</strong> form. <em>Pick from values</em> becomes a dropdown (values separated by commas);
-          <em>On/off switch</em> passes the bare option when ticked. Options must exist in the test repo (its
+          <em>On/off switch</em> passes the bare option when ticked; <em>On/off with value</em> passes the option
+          and its single configured value (for example, <code>--env SIT</code>). Unticking omits the entire argument.
+          Options must exist in the test repo (its
           <code>conftest.py</code> or an installed plugin) or pytest stops with "unrecognized arguments". Turn off
           <em>Show in New run</em> to apply the saved default without exposing a selector. Select
           <em>Use in reporting environment</em> to combine selected values in the Dashboard environment;
@@ -379,7 +381,7 @@
         <div class="grid-scroll" style="overflow-x:auto;">
           <table class="admin-table" id="gridArgsTable" style="width:100%;min-width:980px;">
             <thead><tr><th>Label in Grid tab</th><th>pytest option</th><th>Value comes from</th><th>Format</th>
-              <th>Values (comma-separated)</th><th>Default</th><th>Required</th><th>Show in New run</th>
+              <th>Value / choices (comma-separated)</th><th>Default</th><th>Required</th><th>Show in New run</th>
               <th>Use in reporting environment</th>
               <th>Passed as</th><th></th></tr></thead>
             <tbody id="gridArgsBody"></tbody>
@@ -878,7 +880,7 @@ async function saveGridCoordinator() {
 // ── Grid pytest arguments ────────────────────────────────────────────────────
 // Built with DOM calls (never innerHTML), so labels, options and values typed here cannot inject markup.
 let _gridArgs = [];
-const _GA_KINDS = [['choice', 'Pick from values'], ['switch', 'On/off switch']];
+const _GA_KINDS = [['choice', 'Pick from values'], ['switch', 'On/off switch'], ['toggle', 'On/off with value']];
 const _GA_STYLES = [['separate', '--opt value'], ['joined', '--opt=value']];
 
 function _gaEl(tag, props, children) {
@@ -896,6 +898,10 @@ function _gaSelect(options, value, onchange, disabled) {
 function _gaPassedAs(a) {
   if (!a.flag) return '';
   if (a.kind === 'switch') return a.default ? `${a.flag}` : `${a.flag} (when ticked)`;
+  if (a.kind === 'toggle') {
+    const argument = a.style === 'joined' ? `${a.flag}=${a.value || '<value>'}` : `${a.flag} ${a.value || '<value>'}`;
+    return a.default ? argument : `${argument} (when ticked)`;
+  }
   const value = a.default || (a.values || [])[0] || '<value>';
   return a.style === 'joined' ? `${a.flag}=${value}` : `${a.flag} ${value}`;
 }
@@ -957,17 +963,29 @@ function renderGridArgs() {
       oninput: (e) => { a.label = e.target.value; } });
     const flag = _gaEl('input', { type: 'text', value: a.flag || '', placeholder: '--env', maxLength: 66,
       oninput: (e) => { a.flag = e.target.value.trim(); refresh(); renderReservedGridArgs(); } });
-    const kind = _gaSelect(_GA_KINDS, a.kind, (e) => { a.kind = e.target.value; renderGridArgs(); });
+    const kind = _gaSelect(_GA_KINDS, a.kind, (e) => {
+      const next = e.target.value;
+      if (next === 'toggle') a.value = (typeof a.default === 'string' ? a.default : '') || a.value || (a.values || [])[0] || '';
+      a.default = next === 'choice'
+        ? (typeof a.default === 'string' ? a.default : a.default ? a.value || (a.values || [])[0] || '' : '')
+        : (typeof a.default === 'boolean' ? a.default : !!a.default);
+      a.kind = next;
+      renderGridArgs();
+    });
     const style = _gaSelect(_GA_STYLES, a.style === 'joined' ? 'joined' : 'separate',
       (e) => { a.style = e.target.value; refresh(); }, a.kind === 'switch');
-    const values = _gaEl('input', { type: 'text', value: (a.values || []).join(', '),
-      placeholder: 'smoke, regression', disabled: a.kind === 'switch',
-      onchange: (e) => { a.values = e.target.value.split(',').map(v => v.trim()).filter(Boolean); renderGridArgs(); } });
+    const values = _gaEl('input', { type: 'text', value: a.kind === 'toggle' ? a.value || '' : (a.values || []).join(', '),
+      placeholder: a.kind === 'toggle' ? 'SIT' : 'smoke, regression', disabled: a.kind === 'switch',
+      onchange: (e) => {
+        if (a.kind === 'toggle') a.value = e.target.value;
+        else a.values = e.target.value.split(',').map(v => v.trim()).filter(Boolean);
+        renderGridArgs();
+      } });
     let def;
     if (a.kind === 'choice') {
       def = _gaSelect([['', '(not passed)'], ...(a.values || []).map(v => [v, v])], a.default || '',
         (e) => { a.default = e.target.value; refresh(); });
-    } else if (a.kind === 'switch') {
+    } else if (a.kind === 'switch' || a.kind === 'toggle') {
       def = _gaEl('label', { className: 'checkbox-label' }, [
         _gaEl('input', { type: 'checkbox', checked: !!a.default, onchange: (e) => { a.default = e.target.checked; refresh(); } }),
         _gaEl('span', { textContent: 'on' })]);
@@ -1020,6 +1038,7 @@ async function saveGridArgs() {
       if (a.kind !== 'switch') out.style = a.style === 'joined' ? 'joined' : 'separate';
       if (a.kind === 'choice') Object.assign(out, { values: a.values || [], default: a.default || '', required: !!a.required });
       if (a.kind === 'switch') out.default = !!a.default;
+      if (a.kind === 'toggle') Object.assign(out, { value: a.value || '', default: !!a.default });
       return out;
     }) }),
   });

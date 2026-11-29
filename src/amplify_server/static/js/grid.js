@@ -114,6 +114,7 @@ function _gridChosenArgs(defs, selection) {
   return _gList(defs).flatMap(d => {
     if (!d || typeof d.flag !== 'string') return [];
     if (d.kind === 'switch') return selection[d.flag] ? [{ flag: d.flag, style: 'switch', value: null }] : [];
+    if (d.kind === 'toggle') return selection[d.flag] ? [{ flag: d.flag, style: d.style, value: d.value }] : [];
     const value = selection[d.flag];
     return value ? [{ flag: d.flag, style: d.style, value }] : [];
   });
@@ -140,7 +141,7 @@ function _gridRenderArgs(defs) {
   _gList(defs).forEach(d => {
     if (!d || typeof d.flag !== 'string' || d.visible === false) return;
     const field = document.createElement('div');
-    field.className = `field grid-arg-${d.kind === 'switch' ? 'switch' : 'choice'}`;
+    field.className = `field grid-arg-${d.kind === 'choice' ? 'choice' : 'switch'}`;
     const label = document.createElement('label');
     label.textContent = `${d.label || d.flag} `;
     const hint = document.createElement('span');
@@ -148,13 +149,14 @@ function _gridRenderArgs(defs) {
     hint.textContent = d.flag;
     label.append(hint);
     let input;
-    if (d.kind === 'switch') {
+    if (d.kind === 'switch' || d.kind === 'toggle') {
       input = document.createElement('input');
       input.type = 'checkbox';
       input.checked = d.default === true;
       const wrap = document.createElement('label');
       wrap.className = 'checkbox-label';
-      wrap.append(input, document.createTextNode(` pass ${d.flag}`));
+      const argument = d.kind === 'toggle' ? _gridArgWords([{ flag: d.flag, style: d.style, value: d.value }]).join(' ') : d.flag;
+      wrap.append(input, document.createTextNode(` pass ${argument}`));
       field.append(label, wrap);
     } else {
       input = document.createElement('select');

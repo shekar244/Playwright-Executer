@@ -92,6 +92,7 @@ function makeContext(files) {
       return [];
     }, hidden: false, body: make('body'),
     createElement: () => make('created'), contains: () => true, activeElement: null, execCommand: () => false,
+    createTextNode: (value) => ({ textContent: value }),
     addEventListener: (type, fn) => { listeners[type] = fn; },
     removeEventListener: (type) => { delete listeners[type]; },
   };
@@ -306,10 +307,13 @@ async function checkGrid() {
   }
   const chosen = JSON.parse(evalIn(ctx, `JSON.stringify(_gridChosenArgs(${JSON.stringify([
     { flag: '--env', kind: 'choice', style: 'separate', values: ['qa3'] }, { flag: '-m', kind: 'choice', style: 'separate', values: ['smoke'] },
-    { flag: '--lf', kind: 'switch', style: 'switch' }, { flag: '--x', kind: 'choice', style: 'joined', values: ['a'] }])},
-    ${JSON.stringify({ '--env': 'qa3', '-m': 'smoke', '--lf': true, '--x': '' })}))`));
+    { flag: '--lf', kind: 'switch', style: 'switch' }, { flag: '--x', kind: 'choice', style: 'joined', values: ['a'] },
+    { flag: '--target', kind: 'toggle', style: 'separate', value: H0 },
+    { flag: '--disabled', kind: 'toggle', style: 'joined', value: 'unused' }])},
+    ${JSON.stringify({ '--env': 'qa3', '-m': 'smoke', '--lf': true, '--x': '', '--target': true, '--disabled': false })}))`));
   if (JSON.stringify(chosen) !== JSON.stringify([{ flag: '--env', style: 'separate', value: 'qa3' },
-    { flag: '-m', style: 'separate', value: 'smoke' }, { flag: '--lf', style: 'switch', value: null }])) {
+    { flag: '-m', style: 'separate', value: 'smoke' }, { flag: '--lf', style: 'switch', value: null },
+    { flag: '--target', style: 'separate', value: H0 }])) {
     problems.push(`grid pytest args: the chosen arguments are wrong: ${JSON.stringify(chosen)}`);
   }
 }
@@ -718,6 +722,17 @@ async function checkScheduler() {
     problems.push(`scheduler args: choice width was not sized from its values (${JSON.stringify({
       found: !!envSelect, width: envSelect?.style.width, maxWidth: envSelect?.style.maxWidth,
     })})`);
+  }
+  evalIn(ctx, `_sArgDefs = ${JSON.stringify([
+    { flag: '--target', label: H0, kind: 'toggle', style: 'joined', value: H1, default: true },
+  ])}; _sRenderArgs(); _sUpdatePreview();`);
+  if (!text(els.schedArgs).includes(H1) || !els.schedConfigPreview.textContent.includes(`--target=${H1}`)
+      || els.schedArgs.children.some(node => node.innerHTML)) {
+    problems.push('scheduler valued checkbox: configured text must remain literal and appear in the preview');
+  }
+  evalIn(ctx, "_sRenderArgs({ '--target': false }); _sUpdatePreview();");
+  if (els.schedConfigPreview.textContent.includes('--target')) {
+    problems.push('scheduler valued checkbox: an unchecked option must be omitted');
   }
 }
 

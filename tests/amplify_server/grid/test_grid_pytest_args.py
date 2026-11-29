@@ -7,6 +7,7 @@ same in Amplify, the coordinator and the runner.
 """
 import ast
 import importlib
+import os
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,8 @@ ENV = {"flag": "--env", "label": "Environment", "kind": "choice", "style": "sepa
 MARKS = {"flag": "-m", "label": "Markers", "kind": "choice", "style": "separate", "values": ["smoke", "regression"],
          "default": "smoke", "required": False}
 LF = {"flag": "--lf", "label": "Last failures", "kind": "switch", "style": "switch", "default": False}
+SIT = {"flag": "--env", "label": "SIT environment", "kind": "toggle", "style": "separate",
+       "value": "SIT", "default": True}
 
 
 # ── definitions ───────────────────────────────────────────────────────────────
@@ -75,6 +78,10 @@ def test_an_old_environment_argument_migrates_to_a_normal_choice(data_dir):
     ([{"flag": "-m", "kind": "choice", "values": ["a\nb"]}], "printable"),
     ([{"flag": "-m", "kind": "choice", "values": ["a"], "default": "b"}], "default must be one of"),
     ([{"flag": "--lf", "kind": "switch", "default": "yes"}], r"on \(true\) or off"),
+    ([dict(SIT, value="")], "printable"),
+    ([dict(SIT, value="--other")], "cannot start with '-'"),
+    ([dict(SIT, value="SIT\nother")], "characters"),
+    ([dict(SIT, default="SIT")], r"on \(true\) or off"),
     ([{"flag": "--x", "kind": "bogus"}], "kind must be"),
     ([dict(ENV, report_environment="yes")], "use in reporting environment"),
     ([MARKS, MARKS], "defined twice"),
@@ -159,6 +166,22 @@ def test_marked_arguments_form_a_reporting_environment_without_changing_pytest_a
 
 def test_not_passed_and_switched_off_leave_the_option_out():
     assert grid_args.resolve(DEFS, {"--env": "", "-m": "", "--lf": False}) == []
+
+
+@pytest.mark.parametrize("style, expected", [("separate", ["--env", "SIT"]), ("joined", ["--env=SIT"])])
+def test_a_valued_checkbox_includes_or_omits_the_whole_argument(data_dir, style, expected):
+    saved = grid_args.save_definitions([dict(SIT, style=style, report_environment=True)])
+    assert grid_args.load_definitions() == saved
+    included = grid_args.resolve(saved, {"--env": True})
+    assert grid_args.words(included) == expected
+    assert grid_args.resolve(saved, {}) == included
+    assert grid_args.reporting_environment(saved, included) == "SIT"
+    assert grid_args.resolve(saved, {"--env": False}) == []
+    assert grid_args.reporting_environment(saved, []) == ""
+    hidden = [dict(saved[0], visible=False)]
+    assert grid_args.resolve(hidden, {"--env": False}) == included
+    with pytest.raises(ValueError, match=r"on \(true\) or off"):
+        grid_args.resolve(saved, {"--env": "SIT"})
 
 
 def test_the_words_the_runner_builds():
@@ -334,6 +357,60 @@ def test_a_run_carries_the_picked_arguments_to_the_coordinator(admin, user, coor
                                    {"flag": "-m", "style": "separate", "value": "regression"},
                                    {"flag": "--lf", "style": "switch", "value": None}]
     assert "environment" not in sent
+
+
+@pytest.mark.parametrize("surface", ["grid", "scheduler"])
+def test_a_valued_checkbox_sends_both_words_when_checked_and_neither_when_unchecked(admin, user, coordinator, surface):
+    playwright = pytest.importorskip("playwright.sync_api")
+    assert admin.post("/api/admin/grid/pytest-args", json={"arguments": [SIT]}).status_code == 200
+    definitions = user.get("/api/grid/pytest-args").get_json()["arguments"]
+    html = (ROOT / f"src/amplify_server/templates/partials/{surface}.html").read_text()
+    script = (ROOT / f"src/amplify_server/static/js/{surface}.js").read_text()
+    with playwright.sync_playwright() as driver:
+        executable = os.environ.get("PLAYWRIGHT_TEST_BROWSER_PATH", driver.chromium.executable_path)
+        if not Path(executable).is_file():
+            pytest.skip("Chromium is not installed")
+        browser = driver.chromium.launch(headless=True, executable_path=executable)
+        try:
+            page = browser.new_page()
+            page.set_content(html)
+            page.add_script_tag(content=script)
+            if surface == "grid":
+                page.evaluate("""defs => {
+                    document.getElementById('page-grid').classList.add('active');
+                    _gridArgDefs = defs; _gridRenderArgs(defs); _gridUpdateArgPreview();
+                }""", definitions)
+                selection = "_gridArgSelection()"
+                preview = page.locator("#gridEnvArg")
+            else:
+                page.evaluate("""defs => {
+                    document.getElementById('page-scheduler').classList.add('active');
+                    _sArgDefs = defs; _sRenderArgs(); _sUpdatePreview();
+                }""", definitions)
+                selection = "_sArgSelection()"
+                preview = page.locator("#schedConfigPreview")
+            checkbox = page.get_by_role("checkbox", name="pass --env SIT", exact=True)
+            assert checkbox.is_checked() and "--env SIT" in preview.inner_text()
+            selected = page.evaluate(selection)
+            assert selected == {"--env": True}
+            assert start(user, pytest_args=selected).status_code == 200
+            sent = next(body for _, path, body in coordinator.calls if path == "/api/runs")
+            assert sent["pytest_args"] == [{"flag": "--env", "style": "separate", "value": "SIT"}]
+            coordinator.calls.clear()
+            checkbox.uncheck()
+            assert "--env" not in preview.inner_text() and "SIT" not in preview.inner_text()
+            selected = page.evaluate(selection)
+            assert selected == {"--env": False}
+            assert start(user, pytest_args=selected).status_code == 200
+            sent = next(body for _, path, body in coordinator.calls if path == "/api/runs")
+            assert "pytest_args" not in sent
+            if surface == "scheduler":
+                page.evaluate("values => _sRenderArgs(values)", selected)
+                assert not checkbox.is_checked()
+            checkbox.check()
+            assert "--env SIT" in preview.inner_text()
+        finally:
+            browser.close()
 
 
 def test_environment_is_passed_only_as_an_admin_configured_pytest_option(admin, user, coordinator):
