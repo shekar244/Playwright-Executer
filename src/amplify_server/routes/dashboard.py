@@ -422,7 +422,7 @@ def serve_playwright_artifact(token):
     }
     try:
         upstream = coordinator_open(
-            request.method,
+            "GET" if request.method == "HEAD" else request.method,
             f"/api/chunks/{quote(claims['chunk'], safe='')}/playwright/file",
             params={"path": claims["path"]},
             headers=forwarded,
@@ -462,7 +462,10 @@ def serve_playwright_artifact(token):
         "Accept-Ranges, Content-Length, Content-Range, ETag"
     )
     response.headers["Vary"] = "Origin"
-    response.call_on_close(upstream.close)
+    if request.method == "HEAD":
+        upstream.close()
+    else:
+        response.call_on_close(upstream.close)
     return response
 
 

@@ -117,6 +117,32 @@ def test_a_signed_playwright_url_is_public_and_streams_with_cors_and_range(app, 
     assert "X-API-Token" not in str(seen)
 
 
+def test_a_trace_head_request_reads_headers_from_a_coordinator_that_only_supports_get(app, monkeypatch):
+    from amplify_server.routes import grid
+
+    upstream = Upstream(b"trace-body", {
+        "Content-Type": "application/zip",
+        "Content-Length": "10",
+        "Accept-Ranges": "bytes",
+    })
+    seen = []
+
+    def open_upstream(method, path, *, params, headers, timeout):
+        seen.append((method, params))
+        return upstream
+
+    monkeypatch.setattr(grid, "coordinator_open", open_upstream)
+    token = playwright_artifacts.mint(1, RUN, CHUNK, TRACE, "trace")
+
+    response = app.test_client().head(f"/playwright-artifact/{token}")
+
+    assert response.status_code == 200 and response.data == b""
+    assert response.headers["Content-Length"] == "10"
+    assert response.headers["Accept-Ranges"] == "bytes"
+    assert seen == [("GET", {"path": TRACE})]
+    assert upstream.closed
+
+
 def test_the_dashboard_viewer_assets_are_served_from_amplify(app, admin):
     response = admin.get("/trace-viewer/")
     assert response.status_code == 200
