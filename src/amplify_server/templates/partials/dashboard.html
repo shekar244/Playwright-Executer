@@ -237,6 +237,8 @@
         {% endif %}
         <a class="btn btn-sm" id="dashArtifactNewTab" href="#" target="_blank" rel="noopener" style="text-decoration:none;display:none;">Open in new tab ↗</a>
         <a class="btn btn-sm" id="dashArtifactDownload" href="#" download style="text-decoration:none;display:none;">Download</a>
+        <a class="btn btn-sm" id="dashArtifactWebViewer" href="https://trace.playwright.dev/" target="_blank"
+           rel="noopener noreferrer" referrerpolicy="no-referrer" style="text-decoration:none;display:none;">Open web Trace Viewer ↗</a>
         <button class="btn btn-sm" id="dashArtifactClose" onclick="dashCloseArtifacts()" type="button">Close ✕</button>
       </div>
     </div>
@@ -244,6 +246,7 @@
       <aside class="dc-artifact-list" id="dashArtifactList"></aside>
       <section class="dc-artifact-stage">
         <div class="dc-note" id="dashArtifactNote">Loading Playwright traces and videos…</div>
+        <div class="dc-note" id="dashArtifactWebHelp" style="display:none;">Download the trace ZIP, then use Select file in the web viewer. Playwright processes the selected trace in your browser.</div>
         <iframe class="dc-frame dc-trace-frame" id="dashTraceFrame" title="Playwright trace viewer"
                 src="about:blank" allow="cross-origin-isolated" referrerpolicy="no-referrer"></iframe>
         <video class="dc-video" id="dashVideoPlayer" controls playsinline preload="metadata"></video>

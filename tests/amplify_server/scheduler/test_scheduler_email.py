@@ -187,6 +187,36 @@ def test_smtp_without_a_host_fails_explicitly(monkeypatch):
         email.completion_message({"name": "Nightly"}, {}, {}, ["one@example.com"])
 
 
+def test_plain_text_can_be_reconstructed_when_smtp_is_not_configured(monkeypatch):
+    monkeypatch.setattr(email, "load_smtp_config", lambda: {"host": "", "from_email": ""})
+    message = email.completion_message(
+        {"name": "Nightly"}, {"outcome": "failed", "error": "Grid offline"}, {}, [], copy_only=True,
+    )
+    assert "Nightly: FAILED" in message["Subject"]
+    assert "Error: Grid offline" in message.get_body(preferencelist=("plain",)).get_content()
+    assert "Grid offline" in message.get_body(preferencelist=("html",)).get_content()
+
+
+def test_copied_email_uses_the_same_html_layout_with_an_embedded_logo(monkeypatch, tmp_path):
+    message_config(monkeypatch)
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"logo bytes")
+    monkeypatch.setattr(email, "logo_details", lambda: (logo, "image/png"))
+    job = {"name": "Nightly"}
+    execution = {"outcome": "failed", "run_id": "r3"}
+    run = {"status": "completed", "passed": 3, "chunks": {}}
+    sent = email.completion_message(job, execution, run, ["qa@example.com"])
+    copied = email.completion_message(job, execution, run, [], copy_only=True)
+    sent_html = sent.get_body(preferencelist=("html",)).get_content()
+    copied_html = email.clipboard_html(copied)
+    assert copied_html == sent_html.replace(
+        "cid:amplify-brand-logo", "data:image/png;base64,bG9nbyBieXRlcw=="
+    )
+    assert copied.get_body(preferencelist=("plain",)).get_content() == (
+        sent.get_body(preferencelist=("plain",)).get_content()
+    )
+
+
 def test_delivery_uses_starttls_and_auth(monkeypatch):
     message_config(monkeypatch)
     calls = []

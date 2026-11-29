@@ -73,6 +73,7 @@
   .g-live-head { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--border); }
   .g-live-title { font-weight:600; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .g-live-screen { flex:1; background:#000; overflow:hidden; }
+  .g-live-logs { flex:1; max-height:none; margin:0; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
   .g-progress { height:6px; width:110px; border-radius:3px; background:var(--surface3); overflow:hidden; display:flex; }
   .g-progress > span { display:block; height:100%; }
   .g-clickable { cursor:pointer; }
@@ -189,6 +190,18 @@
           <button type="button" class="btn btn-sm" data-grid-live-close title="Close (Esc)">✕</button>
         </div>
         <div class="g-live-screen" id="gridLiveScreen"></div>
+      </div>
+    </div>
+
+    <div class="g-live-modal" id="gridLiveLogsModal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="gridLiveLogsTitle">
+      <div class="g-live-box">
+        <div class="g-live-head">
+          <span class="g-live-title" id="gridLiveLogsTitle">Live logs</span>
+          <span class="hint" id="gridLiveLogsStatus"></span>
+          <button type="button" class="btn btn-sm" data-grid-live-logs-close title="Close (Esc)">✕</button>
+        </div>
+        <div class="hint" style="padding:8px 12px;">Last 20,000 characters. Pytest capture settings may delay test output.</div>
+        <pre class="g-log g-live-logs" id="gridLiveLogsBody"></pre>
       </div>
     </div>
 

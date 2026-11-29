@@ -69,6 +69,106 @@ def _read_pids(path, count=3):
     raise AssertionError(f"{path} was not written")
 
 
+def test_process_output_can_be_observed_before_the_process_exits():
+    seen = threading.Event()
+    observed = []
+
+    def capture(stdout, stderr):
+        observed.append((stdout, stderr))
+        if "live-line" in stdout:
+            seen.set()
+
+    result = []
+    thread = threading.Thread(target=lambda: result.append(chunk_runner.run_pytest(
+        [sys.executable, "-u", "-c", "import time; print('live-line'); time.sleep(2); print('done')"],
+        dict(os.environ), None, 10, on_output=capture,
+    )))
+    thread.start()
+    try:
+        assert seen.wait(1.5) and thread.is_alive()
+    finally:
+        thread.join(timeout=10)
+    assert result[0].returncode == 0 and "done" in result[0].stdout
+
+
+def test_live_output_does_not_corrupt_a_character_split_between_reads(runner):
+    runner._start_live_log("unicode")
+    try:
+        outcome = chunk_runner.run_pytest(
+            [sys.executable, "-c",
+             "import os,time; os.write(1,b'\\xe2'); time.sleep(.6); "
+             "os.write(1,b'\\x82\\xac'); time.sleep(.6)"],
+            dict(os.environ), None, 10, on_output=runner._capture_live_output,
+        )
+        assert outcome.returncode == 0
+        assert runner._live_log_snapshot()[1] == "€"
+    finally:
+        runner._start_live_log(None)
+
+
+def test_heartbeat_sends_bounded_live_logs_without_exposing_a_previous_chunk(runner, coordinator, monkeypatch):
+    monkeypatch.setattr(runner, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(runner, "_live_registered", True)
+    runner._start_live_log("first")
+    runner._log("runner started")
+    runner._capture_live_output("test output\n", "")
+    stop = runner.start_heartbeat()
+    try:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            updates = [json.loads(body) for method, path, _, body in coordinator.requests
+                       if method == "POST" and path.endswith("/logs")]
+            if updates:
+                break
+            time.sleep(0.02)
+        assert updates and updates[0]["chunk_id"] == "first"
+        assert "runner started" in updates[0]["text"] and "test output" in updates[0]["text"]
+        runner._start_live_log("second")
+        runner._capture_live_output("x" * (runner.LOG_LIMIT + 10), "")
+        chunk_id, text = runner._live_log_snapshot()
+        assert chunk_id == "second" and len(text) == runner.LOG_LIMIT and "test output" not in text
+    finally:
+        stop.set()
+        runner._start_live_log(None)
+
+
+def test_a_running_test_sends_its_output_before_the_result_is_submitted(
+        runner, coordinator, monkeypatch, tmp_path, keep_sigterm_handler):
+    class View:
+        display = ":99"
+
+        def alive(self):
+            return True
+
+        def stop(self):
+            pass
+
+    def start_view():
+        runner._live = View()
+        runner._live_registered = True
+
+    monkeypatch.setattr(runner, "start_live_view", start_view)
+    monkeypatch.setattr(runner, "HEARTBEAT_SECONDS", 0.1)
+    coordinator.serve_code(REPO, SHA, make_tar(tmp_path / "live.tgz", {
+        "tests/test_live.py": b"import time\n\ndef test_live():\n    print('LIVE_MARKER', flush=True)\n    time.sleep(2)\n",
+    }))
+    lease = make_lease(tests=("tests/test_live.py::test_live",))
+    lease["pytest_args"] = [
+        {"flag": "-n", "style": "separate", "value": "0"},
+        {"flag": "-s", "style": "switch", "value": None},
+    ]
+    coordinator.leases.append(lease)
+
+    runner.poll_and_execute()
+
+    requests = coordinator.requests
+    result_index = next(i for i, (method, path, _, _) in enumerate(requests)
+                        if method == "POST" and path == "/api/results/submit")
+    assert any("LIVE_MARKER" in json.loads(body)["text"]
+               for method, path, _, body in requests[:result_index]
+               if method == "POST" and path.endswith("/logs"))
+
+
 @pytest.fixture
 def hang_env(tmp_path, monkeypatch):
     monkeypatch.setenv("HANG_PIDS_FILE", str(tmp_path / "pids"))

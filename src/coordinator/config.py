@@ -39,7 +39,7 @@ DEFAULT_CHUNK_SIZE = 3
 FEATURES = [
     "code-delivery", "allure-reports", "allure-history", "lease-tokens", "pod-token", "live-view",
     "pytest-args", "delete-runs", "test-data-delivery", "playwright-artifacts",
-    "cancel-running",
+    "cancel-running", "live-logs", "report-environment",
 ]
 
 # A busy/idle runner that has not heartbeated for this long is reported as "lost".

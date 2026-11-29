@@ -11,7 +11,7 @@ import pytest
 from coordinator import live_view
 from coordinator import schemas
 from coordinator.db import RunnerRecord, _utcnow
-from pod_scope_helpers import FULL_TOKEN, POD_TOKEN, call
+from pod_scope_helpers import FULL_TOKEN, POD_TOKEN, RUN, call, chunk, run_record, seed
 
 POD_IP, OTHER_IP = ("10.128.4.17", 40000), ("10.128.9.3", 40000)
 PASSWORD = "Zq3_x-9Kp2"
@@ -141,3 +141,65 @@ def test_a_busy_pod_reports_its_run_and_chunk(grid):
 def test_the_feature_is_announced():
     from coordinator import config
     assert live_view.FEATURE in config.FEATURES
+
+
+def test_live_logs_are_scoped_to_the_current_chunk_and_registered_pod(grid):
+    register(grid)
+    seed(grid.sessions, run_record(), chunk("c-1", "running", None, runner="pw-chromium-1"))
+    with grid.sessions() as db:
+        runner = db.get(RunnerRecord, "pw-chromium-1")
+        runner.status, runner.run_id, runner.current_chunk = "busy", RUN, "c-1"
+        db.commit()
+    path = "/api/runners/pw-chromium-1/logs"
+    headers = {"Content-Type": "application/json"}
+    body = json.dumps({"chunk_id": "c-1", "text": "first\nsecond"}).encode()
+
+    assert call(grid.app, "POST", path, token=POD_TOKEN, client=OTHER_IP, body=body, extra_headers=headers)[0] == 403
+    assert call(grid.app, "GET", path, token=POD_TOKEN, query="chunk_id=c-1")[0] == 403
+    assert call(grid.app, "POST", path, token=POD_TOKEN, client=POD_IP, body=body, extra_headers=headers)[0] == 200
+    status, payload = call(grid.app, "GET", path, token=FULL_TOKEN, query="chunk_id=c-1")
+    assert status == 200 and payload["text"] == "first\nsecond" and payload["run_id"] == RUN
+    assert call(grid.app, "GET", path, token=FULL_TOKEN, query="chunk_id=another")[0] == 404
+    too_large = json.dumps({"chunk_id": "c-1", "text": "x" * (live_view.LOG_LIMIT + 1)}).encode()
+    assert call(grid.app, "POST", path, token=POD_TOKEN, client=POD_IP, body=too_large, extra_headers=headers)[0] == 422
+
+    with grid.sessions() as db:
+        db.get(RunnerRecord, "pw-chromium-1").current_chunk = "c-2"
+        db.commit()
+    assert call(grid.app, "POST", path, token=POD_TOKEN, client=POD_IP, body=body, extra_headers=headers)[0] == 409
+    assert call(grid.app, "GET", path, token=FULL_TOKEN, query="chunk_id=c-1")[0] == 404
+
+
+def test_live_logs_are_cleared_when_a_pod_moves_to_another_chunk(grid):
+    from coordinator.services import touch_runner
+
+    register(grid)
+    with grid.sessions() as db:
+        runner = db.get(RunnerRecord, "pw-chromium-1")
+        runner.status, runner.current_chunk, runner.live_log = "busy", "old", "private old output"
+        touch_runner(db, "pw-chromium-1", "busy", chunk_id="new", run_id="new-run")
+        db.commit()
+        assert runner.live_log is None
+
+
+def test_live_log_updates_reject_bad_bodies_and_sanitize_null_bytes(grid):
+    register(grid)
+    seed(grid.sessions, run_record(), chunk("c-1", "running", None, runner="pw-chromium-1"))
+    with grid.sessions() as db:
+        runner = db.get(RunnerRecord, "pw-chromium-1")
+        runner.status, runner.run_id, runner.current_chunk = "busy", RUN, "c-1"
+        db.commit()
+    path = "/api/runners/pw-chromium-1/logs"
+    headers = {"Content-Type": "application/json"}
+    assert call(grid.app, "POST", path, token=POD_TOKEN, client=POD_IP, body=b"{", extra_headers=headers)[0] == 422
+    assert call(grid.app, "POST", path, token=POD_TOKEN, client=POD_IP,
+                body=b" " * (live_view._LOG_REQUEST_MAX_BYTES + 1), extra_headers=headers)[0] == 413
+    body = json.dumps({"chunk_id": "c-1", "text": "a\u0000b"}).encode()
+    assert call(grid.app, "POST", path, token=None, client=POD_IP, body=body, extra_headers=headers)[0] == 401
+    assert call(grid.app, "POST", path, token=POD_TOKEN, client=POD_IP, body=body, extra_headers=headers)[0] == 200
+    assert call(grid.app, "GET", path, token=FULL_TOKEN, query="chunk_id=c-1")[1]["text"] == "a?b"
+    assert call(grid.app, "POST", f"/api/runs/{RUN}/cancel", token=FULL_TOKEN)[0] == 200
+    assert call(grid.app, "POST", path, token=POD_TOKEN, client=POD_IP, body=body, extra_headers=headers)[0] == 409
+    assert call(grid.app, "GET", path, token=FULL_TOKEN, query="chunk_id=c-1")[0] == 404
+    with grid.sessions() as db:
+        assert db.get(RunnerRecord, "pw-chromium-1").live_log is None

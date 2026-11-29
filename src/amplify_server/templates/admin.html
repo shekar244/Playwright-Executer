@@ -372,11 +372,15 @@
           in the Grid tab's <strong>New run</strong> form. <em>Pick from values</em> becomes a dropdown (values separated by commas);
           <em>On/off switch</em> passes the bare option when ticked. Options must exist in the test repo (its
           <code>conftest.py</code> or an installed plugin) or pytest stops with "unrecognized arguments". Turn off
-          <em>Show in New run</em> to apply the saved default without exposing a selector. Applies to every user.</div>
+          <em>Show in New run</em> to apply the saved default without exposing a selector. Select
+          <em>Use in reporting environment</em> to combine selected values in the Dashboard environment;
+          switches contribute their option name when enabled. With none selected, recognized environment options
+          keep their existing behavior. Applies to every user.</div>
         <div class="grid-scroll" style="overflow-x:auto;">
           <table class="admin-table" id="gridArgsTable" style="width:100%;min-width:980px;">
             <thead><tr><th>Label in Grid tab</th><th>pytest option</th><th>Value comes from</th><th>Format</th>
               <th>Values (comma-separated)</th><th>Default</th><th>Required</th><th>Show in New run</th>
+              <th>Use in reporting environment</th>
               <th>Passed as</th><th></th></tr></thead>
             <tbody id="gridArgsBody"></tbody>
           </table>
@@ -975,13 +979,16 @@ function renderGridArgs() {
       onchange: (e) => { a.required = e.target.checked; } });
     const visible = _gaEl('input', { type: 'checkbox', checked: a.visible !== false,
       onchange: (e) => { a.visible = e.target.checked; } });
+    const reportEnvironment = _gaEl('input', { type: 'checkbox', checked: !!a.report_environment,
+      onchange: (e) => { a.report_environment = e.target.checked; } });
+    reportEnvironment.setAttribute('aria-label', `Use ${a.label || a.flag || 'argument'} in reporting environment`);
     const remove = _gaEl('button', { type: 'button', className: 'btn btn-sm', textContent: '✕', title: 'Remove',
       onclick: () => { _gridArgs.splice(i, 1); renderGridArgs(); } });
-    body.append(_gaEl('tr', {}, [label, flag, kind, style, values, def, required, visible, preview, remove]
+    body.append(_gaEl('tr', {}, [label, flag, kind, style, values, def, required, visible, reportEnvironment, preview, remove]
       .map(c => _gaEl('td', {}, [c]))));
   });
   if (!_gridArgs.length) {
-    body.append(_gaEl('tr', {}, [_gaEl('td', { colSpan: 10, className: 'hint',
+    body.append(_gaEl('tr', {}, [_gaEl('td', { colSpan: 11, className: 'hint',
       textContent: 'No project-specific arguments configured: runs use only the runner defaults above.' })]));
   }
   const badge = document.getElementById('gridArgsBadge');
@@ -1009,6 +1016,7 @@ async function saveGridArgs() {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ arguments: _gridArgs.map(a => {
       const out = { label: a.label, flag: a.flag, kind: a.kind, visible: a.visible !== false };
+      if (a.report_environment) out.report_environment = true;
       if (a.kind !== 'switch') out.style = a.style === 'joined' ? 'joined' : 'separate';
       if (a.kind === 'choice') Object.assign(out, { values: a.values || [], default: a.default || '', required: !!a.required });
       if (a.kind === 'switch') out.default = !!a.default;

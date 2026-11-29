@@ -5,6 +5,7 @@ whose pod is alive: without a limit one hung test (or a hostile one) pins the po
 run forever. On timeout the WHOLE group is stopped (pytest, its xdist workers, browsers and
 anything else the tests started): SIGTERM, a short grace period, then SIGKILL.
 """
+import codecs
 import math
 import os
 import signal
@@ -85,6 +86,12 @@ def _text(value) -> str:
     return value or ""
 
 
+def _partial_text(value) -> str:
+    if isinstance(value, bytes):
+        return codecs.getincrementaldecoder("utf-8")(errors="replace").decode(value, final=False)
+    return value or ""
+
+
 def _drain(proc: subprocess.Popen) -> tuple[str, str]:
     """Everything pytest printed before it was stopped."""
     try:
@@ -100,7 +107,7 @@ def _drain(proc: subprocess.Popen) -> tuple[str, str]:
 
 
 def run_pytest(args: list[str], env: dict, cwd, timeout: float,
-               cancelled: threading.Event | None = None) -> PytestOutcome:
+               cancelled: threading.Event | None = None, on_output=None) -> PytestOutcome:
     """Run args, capture its output, and stop the whole process group after `timeout` seconds.
 
     A cancellation raises ChunkCancelled after killing the group. Raises OSError when the process
@@ -116,21 +123,27 @@ def run_pytest(args: list[str], env: dict, cwd, timeout: float,
             while True:
                 if cancelled is not None and cancelled.is_set():
                     raise ChunkCancelled
-                wait = timeout if cancelled is None else min(
-                    CANCEL_POLL_SECONDS, max(0.0, deadline - time.monotonic()),
-                )
+                wait = max(0.0, deadline - time.monotonic())
+                if cancelled is not None or on_output is not None:
+                    wait = min(CANCEL_POLL_SECONDS, wait)
                 try:
                     stdout, stderr = proc.communicate(timeout=wait)
-                except subprocess.TimeoutExpired:
-                    if cancelled is None or time.monotonic() >= deadline:
+                except subprocess.TimeoutExpired as exc:
+                    if on_output is not None:
+                        on_output(_partial_text(exc.stdout), _partial_text(exc.stderr))
+                    if time.monotonic() >= deadline:
                         raise
                     continue
+                if on_output is not None:
+                    on_output(stdout, stderr)
                 if cancelled is not None and cancelled.is_set():
                     raise ChunkCancelled
                 return PytestOutcome(proc.returncode, stdout, stderr)
         except subprocess.TimeoutExpired:
             _stop_group(proc)
             stdout, stderr = _drain(proc)
+            if on_output is not None:
+                on_output(stdout, stderr)
             return PytestOutcome(proc.returncode, stdout, stderr, timed_out=True)
         except BaseException:
             _signal_group(proc.pid, signal.SIGKILL)

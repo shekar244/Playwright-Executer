@@ -1,6 +1,7 @@
 """SMTP delivery for Scheduler completion notifications."""
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 from html import escape
 import re
@@ -344,15 +345,17 @@ def normalize_recipients(values) -> list[str]:
     return cleaned
 
 
-def completion_message(job: dict, execution: dict, run: dict, recipients: list[str]) -> EmailMessage:
+def completion_message(job: dict, execution: dict, run: dict, recipients: list[str], *,
+                       copy_only: bool = False) -> EmailMessage:
     config = load_smtp_config()
     brand = load_branding()
     brand_name = _display_text(brand.get("project_name"), 80) or "Amplify QEA Grid"
     sender = str(config.get("from_email") or "").strip()
-    if not config.get("host") or not sender:
+    if not copy_only and (not config.get("host") or not sender):
         raise SchedulerEmailError("Scheduler SMTP is not configured; ask an admin to set the SMTP host and From email")
     try:
-        sender = normalize_recipients([sender])[0]
+        if not copy_only:
+            sender = normalize_recipients([sender])[0]
         recipients = normalize_recipients(recipients)
     except ValueError as exc:
         raise SchedulerEmailError(str(exc)) from None
@@ -412,13 +415,15 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
     if public_url:
         lines.extend(["", f"Open {brand_name}: {public_url}/"])
     message = EmailMessage()
-    display = str(config.get("from_name") or f"{brand_name} Scheduler").strip()
-    if len(display) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in display):
-        raise SchedulerEmailError("SMTP From name contains invalid characters")
-    message["From"] = f"{display} <{sender}>"
-    message["To"] = ", ".join(recipients)
+    if not copy_only:
+        display = str(config.get("from_name") or f"{brand_name} Scheduler").strip()
+        if len(display) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in display):
+            raise SchedulerEmailError("SMTP From name contains invalid characters")
+        message["From"] = f"{display} <{sender}>"
+        message["To"] = ", ".join(recipients)
     message["Subject"] = subject
-    message["Auto-Submitted"] = "auto-generated"
+    if not copy_only:
+        message["Auto-Submitted"] = "auto-generated"
     message.set_content("\n".join(lines))
     logo_cid = ""
     logo_path, logo_mime = logo_details()
@@ -446,6 +451,20 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
         except OSError as exc:
             raise SchedulerEmailError("The configured project logo could not be read") from exc
     return message
+
+
+def clipboard_html(message: EmailMessage) -> str:
+    """Make the email's inline logo available to HTML clipboard consumers."""
+    html_part = message.get_body(preferencelist=("html",))
+    html = html_part.get_content()
+    for part in message.walk():
+        if part.get("Content-ID") == "<amplify-brand-logo>":
+            encoded = base64.b64encode(part.get_payload(decode=True)).decode("ascii")
+            html = html.replace(
+                'src="cid:amplify-brand-logo"',
+                f'src="data:{part.get_content_type()};base64,{encoded}"',
+            )
+    return html
 
 
 def send_message(message: EmailMessage) -> None:

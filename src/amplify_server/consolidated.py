@@ -58,8 +58,8 @@ class Filters:
 
 # ── Reading the request ───────────────────────────────────────────────────────
 
-def _text(args: Mapping, name: str) -> str:
-    return str(args.get(name, "") or "").strip()[:80]
+def _text(args: Mapping, name: str, limit: int = 80) -> str:
+    return str(args.get(name, "") or "").strip()[:limit]
 
 
 def _zone(name: str, tz_minutes: int):
@@ -101,7 +101,7 @@ def parse_filters(args: Mapping, now_ms: int) -> Filters:
     test_status = _text(args, "status").lower()
     if test_status and test_status not in TEST_STATUSES:
         raise ValueError(f"status must be one of: {', '.join(TEST_STATUSES)}")
-    f = Filters(source=source, environment=_text(args, "env"), browser=_text(args, "browser").lower(),
+    f = Filters(source=source, environment=_text(args, "env", pc.MAX_TEXT), browser=_text(args, "browser").lower(),
                 pod=_text(args, "pod"), test_status=test_status,
                 test_search=str(args.get("test", "") or "").strip()[:300],
                 tz_minutes=tz, tz_name=tz_name)

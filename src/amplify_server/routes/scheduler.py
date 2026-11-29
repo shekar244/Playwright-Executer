@@ -101,6 +101,20 @@ def scheduler_executions():
     return jsonify({"executions": scheduler.list_executions(g.user.id, limit)})
 
 
+@bp.route("/api/scheduler/executions/<execution_id>/email-content", methods=["POST"])
+@require_auth
+def scheduler_failed_email_content(execution_id):
+    try:
+        content = scheduler.failed_email_content(execution_id, g.user.id)
+    except KeyError:
+        return jsonify({"error": "Failed email notification not found"}), 404
+    except scheduler.SchedulerEmailError as exc:
+        return jsonify({"error": str(exc)}), 502
+    response = jsonify(content)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _hook_public_url() -> str:
     from amplify_server.server_secrets import load_smtp_config
     configured = str(load_smtp_config().get("public_url") or "").strip().rstrip("/")

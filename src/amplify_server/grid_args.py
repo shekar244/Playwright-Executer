@@ -9,16 +9,18 @@ A definition says how one pytest option is formed and where its value comes from
   kind   choice      — one of `values` (a dropdown in the Grid tab); "" = not passed, unless `required`
          switch      — the bare flag, on or off (a checkbox)
   visible            — false keeps the saved default fixed and hides the argument from New run
+  report_environment — true includes the selected value in the run's reporting environment
   style  separate → `--env qa3`   joined → `--env=qa3`   (switches are always just the flag)
 
 A run sends the coordinator [{"flag", "style", "value"}]; the runner puts the words before the "--" that precedes the
 test ids. The rules below are the same in coordinator/pytest_args.py and runner/pytest_args.py: keep them identical.
 Stored under "grid_pytest_args" in server_config.json; with nothing saved, runs pass no extra arguments. The options
-must exist in the test repo, or pytest stops at start-up. Amplify sends environment choices only as ordinary pytest
-arguments; the coordinator copies recognized environment flags into new-run reporting metadata without validating them.
+must exist in the test repo, or pytest stops at start-up. Unless options are marked for reporting, the coordinator
+copies recognized environment flags into new-run reporting metadata without validating them.
 """
 from __future__ import annotations
 
+import json
 import re
 
 from amplify_server.server_secrets import _load_server_file, save_server_config
@@ -166,6 +168,11 @@ def normalize(item) -> dict:
         raise ValueError(f"{flag}: show in New run is true or false")
     if not visible:
         out["visible"] = False
+    report_environment = item.get("report_environment", False)
+    if not isinstance(report_environment, bool):
+        raise ValueError(f"{flag}: use in reporting environment is true or false")
+    if report_environment:
+        out["report_environment"] = True
     if kind == "switch":
         default = item.get("default", False)
         if not isinstance(default, bool):
@@ -279,3 +286,22 @@ def resolve(definitions: list[dict], selection) -> list[dict]:
             raise ValueError(problem)
         out.append({"flag": flag, "style": style, "value": value})
     return out
+
+
+def reporting_environment(definitions: list[dict], args: list[dict]) -> str | None:
+    """Build reporting metadata from marked arguments; None keeps the coordinator's legacy behavior."""
+    marked = {d["flag"] for d in definitions if d.get("report_environment")}
+    if not marked:
+        return None
+    selected = [arg for arg in args if arg["flag"] in marked]
+    if len(selected) == 1 and selected[0]["style"] != "switch":
+        environment = selected[0]["value"]
+    else:
+        environment = " / ".join(
+            arg["flag"] if arg["style"] == "switch"
+            else f'{arg["flag"]}={json.dumps(arg["value"], ensure_ascii=False)}'
+            for arg in selected
+        )
+    if len(environment) > MAX_VALUE:
+        raise ValueError(f"The combined reporting environment must be at most {MAX_VALUE} characters")
+    return environment

@@ -28,6 +28,7 @@ import urllib.parse
 
 from flask import Blueprint, Response, g, jsonify, request
 
+from amplify_server import payload_coerce as pc
 from amplify_server.auth_utils import require_auth
 from amplify_server.routes import grid as grid_routes          # its coordinator_request and id rule (looked up per call)
 
@@ -109,6 +110,35 @@ def grid_pod_view(name):
                     "run_id": view.get("run_id"), "chunk_id": view.get("chunk_id"), "browser": view.get("browser")})
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+@bp.route("/api/grid/pods/<name>/logs")
+@require_auth
+def grid_pod_logs(name):
+    view, err = authorize(name)
+    if err:
+        return _error(*err)
+    chunk_id, run_id = view.get("chunk_id"), view.get("run_id")
+    if not (isinstance(chunk_id, str) and grid_routes._ID.fullmatch(chunk_id)
+            and isinstance(run_id, str) and grid_routes._ID.fullmatch(run_id)):
+        return _error("This pod has no active run", 404)
+    requested = request.args.get("chunk_id")
+    if requested is not None and requested != chunk_id:
+        return _error("This pod has moved to another chunk", 409)
+    payload, status = grid_routes.coordinator_request(
+        "GET", f"/api/runners/{name}/logs", params={"chunk_id": chunk_id}
+    )
+    if status != 200:
+        message = payload.get("error") if isinstance(payload, dict) else None
+        return _error(message or "Live logs are unavailable; update the coordinator and runner", status)
+    if not isinstance(payload, dict) or payload.get("chunk_id") != chunk_id or payload.get("run_id") != run_id:
+        return _error("The pod changed runs while loading logs", 409)
+    raw = payload.get("text")
+    if raw is not None and not isinstance(raw, str):
+        return _error("The coordinator returned invalid live logs", 502)
+    response = jsonify({"pod": name, "chunk_id": chunk_id, "text": pc.message(raw, 20000)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def relay(ws, sock, max_seconds: float = MAX_SECONDS) -> None:

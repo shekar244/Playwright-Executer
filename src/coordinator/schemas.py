@@ -95,9 +95,18 @@ class RunRequest(BaseModel):
     test_data_ref: Optional[str] = None
     # Extra pytest options (admin-configured in Amplify, chosen per run); see pytest_args.py.
     pytest_args: List[PytestArg] = Field(default_factory=list)
+    # Optional run-level reporting metadata; None retains automatic environment detection.
+    report_environment: Optional[str] = Field(default=None, max_length=200)
 
     _check_tests = field_validator("tests")(lambda v: [validate_test_id(t) for t in v])
     _check_pytest_args = field_validator("pytest_args")(lambda v: validate_pytest_args(v))
+
+    @field_validator("report_environment")
+    @classmethod
+    def _check_report_environment(cls, value):
+        if value is not None and any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError("report_environment must not contain control characters")
+        return value
 
     @model_validator(mode="after")
     def _check_code_ref(self):

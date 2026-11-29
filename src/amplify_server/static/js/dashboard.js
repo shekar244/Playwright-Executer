@@ -662,6 +662,8 @@ function dashSelectArtifact(index) {
   _dEl('dashArtifactDownload').download = artifact.name;
   _dEl('dashArtifactNewTab').style.display = '';
   _dEl('dashArtifactDownload').style.display = '';
+  _dEl('dashArtifactWebViewer').style.display = artifact.kind === 'trace' ? '' : 'none';
+  _dEl('dashArtifactWebHelp').style.display = artifact.kind === 'trace' ? '' : 'none';
   note.style.display = 'none';
   if (artifact.kind === 'trace') {
     video.pause();
@@ -691,6 +693,8 @@ async function dashOpenArtifacts(runId) {
   _dEl('dashTraceFrame').style.display = 'none';
   _dEl('dashArtifactNewTab').style.display = 'none';
   _dEl('dashArtifactDownload').style.display = 'none';
+  _dEl('dashArtifactWebViewer').style.display = 'none';
+  _dEl('dashArtifactWebHelp').style.display = 'none';
   const deleteButton = _dEl('dashArtifactDelete');
   if (deleteButton) { deleteButton.disabled = true; deleteButton.textContent = 'Delete artifacts'; }
   _dEl('dashVideoPlayer').pause();

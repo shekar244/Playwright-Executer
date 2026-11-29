@@ -74,6 +74,7 @@ function makeContext(files) {
       contains(node) { return this.children.includes(node); },
       remove() {}, removeAttribute(name) { if (name === 'src') this.src = ''; },
       scrollIntoView() {}, focus() {}, select() {}, pause() {}, load() {},
+      showModal() { this.open = true; }, close() { this.open = false; },
       getAttribute: (name) => attributes[name] ?? null,
       setAttribute: (name, value) => { attributes[name] = String(value); },
       querySelectorAll: () => [], querySelector: () => null, closest: () => null, matches: () => false,
@@ -91,6 +92,7 @@ function makeContext(files) {
     }, hidden: false, body: make('body'),
     createElement: () => make('created'), contains: () => true, activeElement: null, execCommand: () => false,
     addEventListener: (type, fn) => { listeners[type] = fn; },
+    removeEventListener: (type) => { delete listeners[type]; },
   };
   const calls = { fetches: [] };
   const sandbox = {
@@ -241,6 +243,52 @@ async function checkGrid() {
   });
   if (watched[0] !== H0 || opened.length > 1) problems.push('grid live: a click on Live must pass the exact pod name on and must not also open the run');
   if (evalIn(ctx, '_gLiveBtn(null)') !== '' || evalIn(ctx, '_gLiveBtn(5)') !== '') problems.push('grid live: no button without a pod name');
+
+  const liveLogRows = evalIn(ctx, `_gridPodRowsHtml(${JSON.stringify([{name: H0, state: 'busy', current_chunk: H1, live_view: true}])})`);
+  audit(liveLogRows, 'grid live logs');
+  const liveLogPods = attr(liveLogRows, 'data-grid-live-logs');
+  if (liveLogPods.length !== 1 || liveLogPods[0] !== H0) problems.push('grid live logs: running pod name must be escaped and retained');
+  const liveLogs = [];
+  ctx.gridOpenLiveLogs = (name) => liveLogs.push(name);
+  listeners.click({
+    preventDefault() {}, stopPropagation() {},
+    target: { closest: (sel) => (sel === '#page-grid' ? {} : sel === '[data-grid-live-logs]' ? { dataset: { gridLiveLogs: liveLogPods[0] } }
+      : sel === '[data-grid-run]' ? { dataset: { gridRun: 'WRONG' } } : null) },
+  });
+  if (liveLogs[0] !== H0 || opened.length > 1) problems.push('grid live logs: clicking must not open the run');
+
+  const liveLogUi = makeContext({ respond: () => json({ chunk_id: 'chunk-1', text: H0 }) });
+  load(liveLogUi.ctx, 'grid.js');
+  const scheduled = [];
+  liveLogUi.ctx.setTimeout = (fn) => { scheduled.push(fn); return scheduled.length; };
+  await evalIn(liveLogUi.ctx, "gridOpenLiveLogs('pod-1')");
+  if (liveLogUi.els.gridLiveLogsBody.textContent !== H0 || liveLogUi.els.gridLiveLogsBody.innerHTML !== '') {
+    problems.push('grid live logs: output must be shown as text, never HTML');
+  }
+  await scheduled.shift()();
+  if (!liveLogUi.calls.fetches[1].endsWith('?chunk_id=chunk-1')) {
+    problems.push('grid live logs: subsequent polls must stay on the original chunk');
+  }
+  evalIn(liveLogUi.ctx, 'gridCloseLiveLogs()');
+  await scheduled.shift()();
+  if (liveLogUi.els.gridLiveLogsModal.style.display !== 'none' || scheduled.length) {
+    problems.push('grid live logs: closing must stop polling');
+  }
+
+  const retryLogUi = makeContext({ respond: () => json({ error: 'pod moved' }, false, 409) });
+  load(retryLogUi.ctx, 'grid.js');
+  const retryTimers = [];
+  retryLogUi.ctx.setTimeout = (fn) => { retryTimers.push(fn); return retryTimers.length; };
+  retryLogUi.ctx.fetch = async () => { throw new Error('offline'); };
+  await evalIn(retryLogUi.ctx, "gridOpenLiveLogs('pod-1')");
+  if (!retryLogUi.els.gridLiveLogsStatus.textContent.includes('offline') || retryTimers.length !== 1) {
+    problems.push('grid live logs: network failures must be shown and retried');
+  }
+  retryLogUi.ctx.fetch = async () => json({ error: 'pod moved' }, false, 409);
+  await retryTimers.shift()();
+  if (retryLogUi.els.gridLiveLogsStatus.textContent !== 'pod moved' || retryTimers.length) {
+    problems.push('grid live logs: a moved pod must stop polling');
+  }
 
   // Extra pytest arguments: shown in the run detail title (escaped), formed exactly as the runner forms them.
   const argTitle = evalIn(ctx, `_gridDetailTitleHtml(${JSON.stringify({ run_id: 'r', status: 'completed', browsers: [],
@@ -496,11 +544,28 @@ async function checkDashboard() {
   if (modal.els.dashArtifactNewTab.style.display === 'none' || modal.els.dashArtifactDownload.style.display === 'none') {
     problems.push('dashboard artifacts: selected video links must become visible');
   }
+  if (modal.els.dashArtifactWebViewer.style.display !== 'none'
+      || modal.els.dashArtifactWebHelp.style.display !== 'none') {
+    problems.push('dashboard artifacts: the web trace viewer must not appear for videos');
+  }
+  evalIn(modal.ctx, `_dash.artifacts.push({ kind:'trace', name:'trace.zip', url:'/playwright-artifact/token' });
+    dashSelectArtifact(1);`);
+  if (modal.els.dashArtifactWebViewer.style.display === 'none'
+      || modal.els.dashArtifactWebHelp.style.display === 'none'
+      || !modal.els.dashArtifactDownload.href.endsWith('/playwright-artifact/token')) {
+    problems.push('dashboard artifacts: a trace must offer the web viewer and its own download');
+  }
+  evalIn(modal.ctx, 'dashSelectArtifact(0)');
+  if (modal.els.dashArtifactWebViewer.style.display !== 'none') {
+    problems.push('dashboard artifacts: switching to video must hide the web trace viewer');
+  }
   const empty = evalIn(modal.ctx, "dashOpenArtifacts('empty-run')");
   artifactRequests[1].resolve(json({ chunks: [], trace_count: 0, video_count: 0, bytes: 0 }));
   await empty;
   if (!modal.els.dashArtifactDelete.disabled || modal.els.dashArtifactNewTab.style.display !== 'none' ||
-      modal.els.dashArtifactDownload.style.display !== 'none') {
+      modal.els.dashArtifactDownload.style.display !== 'none' ||
+      modal.els.dashArtifactWebViewer.style.display !== 'none' ||
+      modal.els.dashArtifactWebHelp.style.display !== 'none') {
     problems.push('dashboard artifacts: an empty run must not offer stale artifact actions');
   }
 }
@@ -532,6 +597,8 @@ async function checkScheduler() {
       notification_status: 'failed', notification_error: H3 },
     { id: 'shared-execution', job_name: 'Shared schedule', owner_username: H2, is_owner: false,
       status: 'failed', notification_status: 'failed', has_error: true, has_notification_error: true },
+    { id: 'sent-execution', job_name: 'Owned schedule', is_owner: true,
+      status: 'failed', notification_status: 'sent' },
   ])}; _sRenderExecutions();`);
   const text = (node) => [node?.textContent || '', ...(node?.children || []).map(text)].join('');
   if (!text(els.schedList).includes(H1)) problems.push('scheduler list: hostile schedule name was not rendered as text');
@@ -551,6 +618,59 @@ async function checkScheduler() {
   }
   if (!text(els.schedExecutionBody).includes('View report')) {
     problems.push('scheduler executions: completed Grid runs have no report action');
+  }
+  const ownedEmail = els.schedExecutionBody.children[0]?.children[6];
+  const sharedEmail = els.schedExecutionBody.children[1]?.children[6];
+  const sentEmail = els.schedExecutionBody.children[2]?.children[6];
+  if (!text(ownedEmail).includes('Copy email') || text(sharedEmail).includes('Copy email')
+      || text(sentEmail).includes('Copy email')) {
+    problems.push('scheduler executions: only the owner may copy a failed email delivery');
+  }
+  const copy = makeContext({ respond: () => json({
+    subject: H0, body: H1, html: '<table><tr><td>Report</td></tr></table>', warning: 'Report links unavailable',
+  }) });
+  load(copy.ctx, 'scheduler.js');
+  await evalIn(copy.ctx, "_sShowFailedEmail('failed-email')");
+  if (!copy.els.schedEmailCopyDialog.open || copy.els.schedEmailCopySubject.value !== H0
+      || !copy.els.schedEmailCopyPreview.srcdoc.includes('<table>')
+      || copy.els.schedEmailCopyStatus.textContent !== 'Report links unavailable'
+      || copy.els.schedEmailCopyButton.disabled) {
+    problems.push('scheduler email: reconstructed content or warning was not shown safely');
+  }
+  await evalIn(copy.ctx, '_sCopyFailedEmail()');
+  if (!copy.els.schedEmailCopyStatus.textContent.includes('copy it manually')) {
+    problems.push('scheduler email: denied clipboard must offer manual copying');
+  }
+  let copied;
+  copy.ctx.Blob = class { constructor(parts, options) { this.text = parts.join(''); this.type = options.type; } };
+  copy.ctx.ClipboardItem = class { constructor(items) { this.items = items; } };
+  copy.ctx.navigator.clipboard = { write: async items => { copied = items[0].items; } };
+  await evalIn(copy.ctx, '_sCopyFailedEmail()');
+  if (!copied?.['text/plain'].text.includes(H0) || !copied?.['text/plain'].text.includes(H1)
+      || !copied?.['text/html'].text.includes('<table>')
+      || copy.els.schedEmailCopyStatus.textContent !== 'Formatted email copied.') {
+    problems.push('scheduler email: clipboard did not receive formatted and plain content');
+  }
+  const legacy = {};
+  copy.ctx.navigator.clipboard = undefined;
+  copy.ctx.document.execCommand = () => {
+    copy.listeners.copy({
+      clipboardData: { setData: (type, value) => { legacy[type] = value; } },
+      preventDefault() {},
+    });
+    return true;
+  };
+  await evalIn(copy.ctx, '_sCopyFailedEmail()');
+  if (!legacy['text/html']?.includes('<table>') || !legacy['text/plain']?.includes(H1)
+      || copy.els.schedEmailCopyStatus.textContent !== 'Formatted email copied.') {
+    problems.push('scheduler email: legacy clipboard must retain both formats');
+  }
+  const failedCopy = makeContext({ respond: () => json({ error: 'Grid offline' }, false, 502) });
+  load(failedCopy.ctx, 'scheduler.js');
+  await evalIn(failedCopy.ctx, "_sShowFailedEmail('failed-email')");
+  if (failedCopy.els.schedEmailCopyStatus.textContent !== 'Grid offline'
+      || !failedCopy.els.schedEmailCopyButton.disabled) {
+    problems.push('scheduler email: preparation failures must be visible');
   }
   if ((els.schedList.children || []).some(node => node.innerHTML)) problems.push('scheduler list: unexpected HTML rendering');
   evalIn(ctx, '_sSetEditor(_sJobs[1])');

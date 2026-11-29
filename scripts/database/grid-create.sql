@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS runners (
     last_seen TIMESTAMP WITH TIME ZONE,
     view_host VARCHAR,
     view_secret VARCHAR,
+    live_log TEXT,
     PRIMARY KEY (runner_id)
 );
 

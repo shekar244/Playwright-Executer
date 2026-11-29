@@ -64,6 +64,7 @@ REPORT_MAX_BYTES = 200 * 1024 * 1024
 CODE_DELIVERY = "code-delivery"           # the coordinator's /api/config "features" entry for repo/sha runs
 PYTEST_ARGS = "pytest-args"               # ... and for runs that carry extra pytest arguments (Admin → Grid)
 TEST_DATA_DELIVERY = "test-data-delivery"
+REPORT_ENVIRONMENT = "report-environment"
 DEFAULT_CHUNK_SIZE, CHUNK_SIZE_RANGE = 3, (1, 10)    # the coordinator accepts 1..10
 _COORDINATOR_TOO_OLD = "The Grid coordinator is too old for code delivery — update it"
 _TOO_OLD_FOR_TEST_DATA = "The Grid coordinator is too old for Grid test data — update the coordinator and runner"
@@ -425,12 +426,13 @@ def _selection(body: dict, user=None) -> tuple[dict | None, str | None]:
         return None, "repo_path must be a folder path"
     try:
         pytest_args = grid_args.resolve(definitions, body.get("pytest_args"))
+        report_environment = grid_args.reporting_environment(definitions, pytest_args)
     except ValueError as exc:
         return None, str(exc)
     user = user or getattr(g, "user", None)
     return {"tests": tests, "browsers": browsers or None,
             "chunk_size": chunk_size, "requested_by": getattr(user, "username", None),
-            "pytest_args": pytest_args or None}, None
+            "pytest_args": pytest_args or None, "report_environment": report_environment}, None
 
 
 def _unconfirmed(info: grid_snapshot.RepoInfo) -> str:
@@ -469,6 +471,8 @@ def start_run_for_user(body: dict, user) -> tuple[dict, int]:
         return {"error": str(exc)}, exc.status
     needed = ([(CODE_DELIVERY, _COORDINATOR_TOO_OLD)] if wants_code else []) + \
         ([(PYTEST_ARGS, _TOO_OLD_FOR_ARGS)] if payload["pytest_args"] else []) + \
+        ([(REPORT_ENVIRONMENT, "The Grid coordinator is too old for reporting environment combinations — update it")]
+         if payload["report_environment"] is not None else []) + \
         ([(TEST_DATA_DELIVERY, _TOO_OLD_FOR_TEST_DATA)] if wants_test_data else [])
     if needed:
         refused = _require_features(needed)

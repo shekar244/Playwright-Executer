@@ -281,6 +281,15 @@ def test_the_reaper_requeue_clears_the_lease_token(monkeypatch):
         def commit(self):
             pass
 
+        def query(self, model):
+            return self
+
+        def filter(self, *conditions):
+            return self
+
+        def update(self, values, synchronize_session):
+            assert values == {"live_log": None}
+
     assert services.requeue_stale_chunks(Db()) == 2
     assert "SET status = 'pending', assigned_runner = NULL, lease_token = NULL," in executed[0]
 
@@ -325,7 +334,8 @@ def test_the_lease_token_is_never_in_any_get_response(populated, coordinator, mo
               ],
               "/api/code/{repo}/{sha}": ["/api/code/demo/" + "a" * 40],
               "/api/chunks/{chunk_id}/test-data": ["/api/chunks/c-run/test-data"],
-              "/api/runners/{runner_id}/view": ["/api/runners/w1/view"]}
+              "/api/runners/{runner_id}/view": ["/api/runners/w1/view"],
+              "/api/runners/{runner_id}/logs": ["/api/runners/w1/logs?chunk_id=c-run"]}
     # The lease response carries the secret by design; every other GET route must be walked here.
     assert set(walked) | {"/api/runner/lease"} == _get_routes(coordinator), "a new GET endpoint is not walked"
     for urls in walked.values():

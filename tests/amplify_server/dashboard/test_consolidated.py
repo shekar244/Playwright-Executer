@@ -101,6 +101,23 @@ def test_filter_text_is_trimmed_and_browsers_are_lowercase():
     assert (f.environment, f.browser, f.pod) == ("qa", "firefox", "pw-1")
 
 
+def test_a_long_combined_environment_can_be_selected_in_the_dashboard():
+    env = '--env="' + "q" * 100 + '" / --region="us"'
+    f = c.parse_filters({"env": env}, NOW)
+    run = grid("long-env", env=env, chunks=[chunk("chromium", "pod-1")])
+    assert f.environment == env
+    assert overview([run], environment=f.environment)["runs"][0]["id"] == "long-env"
+
+
+def test_a_case_expanded_environment_can_be_selected_in_the_dashboard():
+    env = "İ" * 150
+    run = grid("unicode-env", env=env, chunks=[chunk("chromium", "pod-1")])
+    selected = c.normalize_grid_run(run)["environment"]
+    f = c.parse_filters({"env": selected}, NOW)
+    assert f.environment == selected
+    assert overview([run], environment=f.environment)["runs"][0]["id"] == "unicode-env"
+
+
 @pytest.mark.parametrize("args, message", [
     ({"source": "cloud"}, "source"), ({"days": "x"}, "days"), ({"days": "0"}, "between"), ({"days": "99999"}, "between"),
     ({"from": "20-11-2026"}, "dates"), ({"to": "nope"}, "dates"), ({"tz": "abc"}, "tz"), ({"tz": "9999"}, "tz"),

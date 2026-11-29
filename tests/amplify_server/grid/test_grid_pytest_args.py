@@ -76,6 +76,7 @@ def test_an_old_environment_argument_migrates_to_a_normal_choice(data_dir):
     ([{"flag": "-m", "kind": "choice", "values": ["a"], "default": "b"}], "default must be one of"),
     ([{"flag": "--lf", "kind": "switch", "default": "yes"}], r"on \(true\) or off"),
     ([{"flag": "--x", "kind": "bogus"}], "kind must be"),
+    ([dict(ENV, report_environment="yes")], "use in reporting environment"),
     ([MARKS, MARKS], "defined twice"),
     ([dict(LF, flag=f"--o{i}") for i in range(101)], "At most 100"),
     ("--env", "must be a list"),
@@ -142,6 +143,18 @@ def test_a_pick_becomes_the_runs_arguments():
 def test_defaults_apply_when_nothing_is_picked():
     assert grid_args.resolve(DEFS, None) == [{"flag": "--env", "style": "separate", "value": "qa3"},
                                             {"flag": "-m", "style": "separate", "value": "smoke"}]
+
+
+def test_marked_arguments_form_a_reporting_environment_without_changing_pytest_args():
+    definitions = [dict(ENV, report_environment=True), dict(MARKS, report_environment=True),
+                   dict(LF, report_environment=True)]
+    args = grid_args.resolve(definitions, {"--env": "int", "-m": "regression", "--lf": True})
+    assert grid_args.reporting_environment(definitions, args) == '--env="int" / -m="regression" / --lf'
+    assert grid_args.words(args) == ["--env", "int", "-m", "regression", "--lf"]
+    assert grid_args.reporting_environment(definitions, grid_args.resolve(
+        definitions, {"--env": "int", "-m": "", "--lf": False})) == "int"
+    assert grid_args.reporting_environment(definitions, []) == ""
+    assert grid_args.reporting_environment(DEFS, args) is None
 
 
 def test_not_passed_and_switched_off_leave_the_option_out():
@@ -244,6 +257,47 @@ def test_hidden_arguments_use_their_defaults_without_appearing_in_new_run(admin,
 
     sent = next(body for method, path, body in coordinator.calls if path == "/api/runs")
     assert sent["pytest_args"] == [{"flag": "-m", "style": "separate", "value": "regression"}]
+
+
+def test_the_admin_can_select_visible_and_hidden_arguments_for_reporting(admin, user, coordinator):
+    coordinator.features.append("report-environment")
+    definitions = [dict(ENV, report_environment=True),
+                   dict(MARKS, visible=False, default="regression", report_environment=True)]
+    saved = admin.post("/api/admin/grid/pytest-args", json={"arguments": definitions})
+    assert saved.status_code == 200 and saved.get_json()["arguments"] == definitions
+    assert admin.get("/api/admin/grid/pytest-args").get_json()["arguments"] == definitions
+
+    response = start(user, pytest_args={"--env": "int", "-m": "smoke"})
+    assert response.status_code == 200
+    sent = next(body for method, path, body in coordinator.calls if path == "/api/runs")
+    assert sent["report_environment"] == '--env="int" / -m="regression"'
+    assert sent["pytest_args"] == [{"flag": "--env", "style": "separate", "value": "int"},
+                                   {"flag": "-m", "style": "separate", "value": "regression"}]
+
+
+def test_the_reporting_environment_requires_a_supporting_coordinator(admin, user, coordinator):
+    admin.post("/api/admin/grid/pytest-args", json={"arguments": [dict(ENV, report_environment=True)]})
+    response = start(user)
+    assert response.status_code == 502 and "reporting environment combinations" in response.get_json()["error"]
+    assert not any(path == "/api/runs" for _, path, _ in coordinator.calls)
+
+
+def test_marked_but_unselected_options_do_not_fall_back_to_an_unmarked_env(admin, user, coordinator):
+    coordinator.features.append("report-environment")
+    admin.post("/api/admin/grid/pytest-args", json={"arguments": [ENV, dict(LF, report_environment=True)]})
+    assert start(user).status_code == 200
+    sent = next(body for method, path, body in coordinator.calls if path == "/api/runs")
+    assert sent["report_environment"] == ""
+    assert sent["pytest_args"] == [{"flag": "--env", "style": "separate", "value": "qa3"}]
+
+
+def test_an_oversized_combined_reporting_environment_is_rejected(admin, user, coordinator):
+    definitions = [dict(ENV, values=["a" * 150], default="a" * 150, report_environment=True),
+                   dict(MARKS, values=["b" * 150], default="b" * 150, report_environment=True)]
+    assert admin.post("/api/admin/grid/pytest-args", json={"arguments": definitions}).status_code == 200
+    response = start(user)
+    assert response.status_code == 400 and "at most 200 characters" in response.get_json()["error"]
+    assert not any(path == "/api/runs" for _, path, _ in coordinator.calls)
 
 
 def test_a_hidden_environment_option_is_just_a_hidden_pytest_choice(admin, user, coordinator):

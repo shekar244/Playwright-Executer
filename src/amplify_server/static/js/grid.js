@@ -33,6 +33,8 @@ const _gCancelBtn = (run) => (run && run.run_id && _gCancellable(run.status)
 // Live view: a pod that runs its browser headed on a VNC display can be watched; the name travels in a data attribute.
 const _gLiveBtn = (name) => (typeof name === 'string' && name
   ? ` <button class="btn btn-sm g-live" data-grid-live="${_gEsc(name)}" title="Watch this pod's browser live">👁 Live</button>` : '');
+const _gLiveLogsBtn = (name) => (typeof name === 'string' && name
+  ? ` <button class="btn btn-sm" data-grid-live-logs="${_gEsc(name)}" title="Watch this pod's logs live">Live Logs</button>` : '');
 
 function _gAgo(iso) {
   if (!iso) return '—';
@@ -45,7 +47,11 @@ function _gAgo(iso) {
 async function _gFetch(url, opts) {
   const resp = await fetch(url, opts);
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  if (!resp.ok) {
+    const error = new Error(data.error || `HTTP ${resp.status}`);
+    error.status = resp.status;
+    throw error;
+  }
   return data;
 }
 
@@ -302,7 +308,7 @@ function _gridPodRowsHtml(pods) {
       <td class="g-mono">${p.run_id ? `<a href="#" data-grid-run="${_gEsc(p.run_id)}">${_gEsc(p.run_id)}</a>` : '—'}${p.current_chunk ? `<br>${_gEsc(p.current_chunk)}` : ''}</td>
       <td>${_gEsc(p.environment || '—')}</td>
       <td>${_gAgo(p.last_seen)}</td>
-      <td>${p.live_view === true ? _gLiveBtn(p.name) : ''}</td>
+      <td>${p.live_view === true ? _gLiveBtn(p.name) : ''}${p.live_view === true && p.state === 'busy' && p.current_chunk ? _gLiveLogsBtn(p.name) : ''}</td>
     </tr>`;
   }).join('');
 }
@@ -380,7 +386,7 @@ function _gridDetailRowsHtml(run) {
         <td class="g-mono">${_gEsc(String(c.chunk_id ?? '').replace(String(run.run_id ?? '') + '-', ''))}</td>
         <td>${_gEsc(c.browser)}</td>
         <td>${_gBadge(c.status)}</td>
-        <td class="g-mono">${_gEsc(c.assigned_runner || '—')}${c.status === 'running' && _gridLivePods.has(c.assigned_runner) ? _gLiveBtn(c.assigned_runner) : ''}</td>
+        <td class="g-mono">${_gEsc(c.assigned_runner || '—')}${c.status === 'running' && _gridLivePods.has(c.assigned_runner) ? _gLiveBtn(c.assigned_runner) + _gLiveLogsBtn(c.assigned_runner) : ''}</td>
         <td><ul class="g-tests">${items}</ul></td>
         <td>${c.status === 'completed' ? `<button class="btn btn-sm" data-grid-log="${_gEsc(c.chunk_id)}">View</button>` : ''}</td>
       </tr>`;
@@ -420,6 +426,52 @@ async function gridShowLog(chunkId) {
 // pod. View-only: a watcher cannot click or type into a running test (the pod's VNC server refuses input too).
 
 let _gridRfb = null;
+let _gridLiveLogsSeq = 0;
+let _gridLiveLogsTimer = null;
+
+function gridCloseLiveLogs() {
+  _gridLiveLogsSeq++;
+  clearTimeout(_gridLiveLogsTimer);
+  _gridLiveLogsTimer = null;
+  document.getElementById('gridLiveLogsModal').style.display = 'none';
+}
+
+function gridOpenLiveLogs(pod) {
+  gridCloseLiveLogs();
+  const seq = _gridLiveLogsSeq;
+  const modal = document.getElementById('gridLiveLogsModal');
+  const title = document.getElementById('gridLiveLogsTitle');
+  const status = document.getElementById('gridLiveLogsStatus');
+  const body = document.getElementById('gridLiveLogsBody');
+  let chunk = null;
+  title.textContent = `Live logs — ${pod}`;
+  status.textContent = 'Connecting…';
+  body.textContent = '';
+  modal.style.display = 'flex';
+
+  async function refresh() {
+    try {
+      const query = chunk ? `?chunk_id=${encodeURIComponent(chunk)}` : '';
+      const data = await _gFetch(`/api/grid/pods/${encodeURIComponent(pod)}/logs${query}`);
+      if (seq !== _gridLiveLogsSeq) return;
+      if (typeof data.chunk_id !== 'string' || (chunk && data.chunk_id !== chunk) ||
+          (data.text !== null && typeof data.text !== 'string')) throw new Error('Invalid live logs response');
+      chunk = data.chunk_id;
+      title.textContent = `Live logs — ${pod} · ${chunk}`;
+      const follow = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+      body.textContent = data.text === null ? 'Waiting for the runner to send logs…' : data.text;
+      if (follow) body.scrollTop = body.scrollHeight;
+      status.textContent = data.text === null ? 'Waiting for runner' : '● Live';
+      _gridLiveLogsTimer = setTimeout(refresh, 3000);
+    } catch (e) {
+      if (seq !== _gridLiveLogsSeq) return;
+      const retry = !e.status || e.status >= 500;
+      status.textContent = retry ? `Retrying: ${e.message}` : e.message;
+      if (retry) _gridLiveLogsTimer = setTimeout(refresh, 3000);
+    }
+  }
+  return refresh();
+}
 
 function _gridLiveStatus(text) {
   document.getElementById('gridLiveStatus').textContent = text;
@@ -477,6 +529,7 @@ function gridLiveFullscreen() {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && _gridRfb && !document.fullscreenElement) gridCloseLive();
+  if (e.key === 'Escape' && document.getElementById('gridLiveLogsModal').style.display !== 'none') gridCloseLiveLogs();
 });
 
 // ── Wiring (event delegation: ids never go through inline JS strings) ─────────
@@ -488,6 +541,9 @@ document.addEventListener('click', (e) => {
   if (cancel) { e.preventDefault(); e.stopPropagation(); gridCancelRun(cancel.dataset.gridCancel); return; }
   const live = from.closest('[data-grid-live]');
   if (live) { e.preventDefault(); e.stopPropagation(); gridOpenLive(live.dataset.gridLive); return; }
+  const liveLogs = from.closest('[data-grid-live-logs]');
+  if (liveLogs) { e.preventDefault(); e.stopPropagation(); gridOpenLiveLogs(liveLogs.dataset.gridLiveLogs); return; }
+  if (from.closest('[data-grid-live-logs-close]')) { gridCloseLiveLogs(); return; }
   if (from.closest('[data-grid-live-close]')) { gridCloseLive(); return; }
   if (from.closest('[data-grid-live-full]')) { gridLiveFullscreen(); return; }
   const treeBtn = from.closest('[data-grid-tree]');

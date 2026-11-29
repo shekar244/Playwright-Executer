@@ -77,6 +77,7 @@ class RunnerRecord(Base):
     # the coordinator saw it when the pod registered, and the VNC password. Never set from what the pod claims.
     view_host = Column(String, nullable=True)
     view_secret = Column(String, nullable=True)
+    live_log = Column(String, nullable=True)
 
 
 # Columns added after the first release; create_all() never alters existing tables.
@@ -98,6 +99,7 @@ _MIGRATIONS = [
     "ALTER TABLE test_queue ADD COLUMN IF NOT EXISTS pytest_args JSON",
     "ALTER TABLE runners ADD COLUMN IF NOT EXISTS view_host VARCHAR",
     "ALTER TABLE runners ADD COLUMN IF NOT EXISTS view_secret VARCHAR",
+    "ALTER TABLE runners ADD COLUMN IF NOT EXISTS live_log TEXT",
 ]
 
 

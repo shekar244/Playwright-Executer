@@ -52,6 +52,40 @@ FRAMEWORK_ARTIFACT_MAX_FILES = 20_000
 _ATTACHMENT_RE = re.compile(r"-attachment(\..*)?$")
 _live = None  # live_view.LiveView while this pod serves a live view (GRID_LIVE_VIEW=1), else None
 _live_registered = False
+_live_log_lock = threading.Lock()
+_live_log_chunk = None
+_live_log_text = ""
+_live_output_lengths = [0, 0]
+
+
+def _start_live_log(chunk_id: str | None) -> None:
+    global _live_log_chunk, _live_log_text, _live_output_lengths
+    with _live_log_lock:
+        _live_log_chunk, _live_log_text, _live_output_lengths = chunk_id, "", [0, 0]
+
+
+def _append_live_log(text: str) -> None:
+    global _live_log_text
+    with _live_log_lock:
+        if _live_log_chunk is not None:
+            _live_log_text = (_live_log_text + text.replace("\x00", "?"))[-LOG_LIMIT:]
+
+
+def _live_log_snapshot():
+    with _live_log_lock:
+        return _live_log_chunk, _live_log_text
+
+
+def _capture_live_output(stdout: str, stderr: str) -> None:
+    global _live_log_text
+    with _live_log_lock:
+        if _live_log_chunk is None:
+            return
+        for i, text in enumerate((stdout, stderr)):
+            previous = _live_output_lengths[i]
+            addition = text[previous:] if len(text) >= previous else text
+            _live_output_lengths[i] = len(text)
+            _live_log_text = (_live_log_text + addition.replace("\x00", "?"))[-LOG_LIMIT:]
 
 
 def persistent_mode() -> bool:
@@ -92,6 +126,7 @@ def _playwright_max_bytes() -> int:
 
 def _log(message: str) -> None:
     print(f"[{RUNNER_ID}] {message}", flush=True)
+    _append_live_log(f"[{RUNNER_ID}] {message}\n")
 
 
 def _tail(text: str) -> str:
@@ -228,6 +263,8 @@ def build_test_env(environment: str, results_file: str, snapshot: bool = False, 
     env["GRID_POD"] = RUNNER_ID
     env["BROWSER"] = BROWSER
     env["GRID_TEST_DATA_DIR"] = str(GRID_TEST_DATA_PATH)
+    if view is not None:
+        env["PYTHONUNBUFFERED"] = "1"
     src = framework_src_dir()
     if src:  # gridtest must import from any cwd (the snapshot has no grid conftest)
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [src, env.get("PYTHONPATH")]))
@@ -316,7 +353,11 @@ def _run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args=None,
 
         start_time = time.time()
         try:
-            outcome = chunk_runner.run_pytest(args, env, cwd, timeout, cancelled)
+            if _live_registered and _live_log_snapshot()[0] is not None:
+                outcome = chunk_runner.run_pytest(args, env, cwd, timeout, cancelled,
+                                                  on_output=_capture_live_output)
+            else:
+                outcome = chunk_runner.run_pytest(args, env, cwd, timeout, cancelled)
         except OSError as e:  # e.g. the snapshot disappeared; report it instead of dying
             return _chunk_result(tests, environment, False, 0.0, [], "", f"Could not start pytest ({type(e).__name__})")
         duration = round(time.time() - start_time, 2)
@@ -666,6 +707,8 @@ def start_heartbeat(on_cancel: Callable[[str], None] | None = None) -> threading
     stop = threading.Event()
 
     def beat():
+        last_sent = None
+        warned = False
         while not stop.wait(HEARTBEAT_SECONDS):
             try:
                 response = requests.post(
@@ -680,6 +723,22 @@ def start_heartbeat(on_cancel: Callable[[str], None] | None = None) -> threading
                     raise ValueError("Invalid heartbeat cancellation")
                 if chunk_id and on_cancel is not None and not stop.is_set():
                     on_cancel(chunk_id)
+                snapshot = _live_log_snapshot()
+                if _live_registered and snapshot[0] and snapshot != last_sent and not stop.is_set():
+                    try:
+                        log_response = requests.post(
+                            f"{COORDINATOR_URL}/api/runners/{RUNNER_ID}/logs",
+                            headers=HEADERS, json={"chunk_id": snapshot[0], "text": snapshot[1]}, timeout=2,
+                        )
+                        if log_response.ok:
+                            last_sent, warned = snapshot, False
+                        elif log_response.status_code != 409 and not warned:
+                            _log(f"Live logs unavailable (HTTP {log_response.status_code}); update the coordinator.")
+                            warned = True
+                    except requests.exceptions.RequestException as exc:
+                        if not warned:
+                            _log(f"Live log update failed ({type(exc).__name__}); retrying.")
+                            warned = True
             except (requests.exceptions.RequestException, ValueError) as exc:
                 _log(f"Heartbeat failed ({type(exc).__name__}); retrying.")
 
@@ -821,7 +880,8 @@ def poll_and_execute():
                 token = leasing.accept(data.get("lease_token"), _log)  # None from an old coordinator
                 pytest_args = data.get("pytest_args") or None  # admin-configured options chosen for the run
 
-                print(f"[{RUNNER_ID}] Leased {chunk_id}{code}{data_note}: {tests}", flush=True)
+                _start_live_log(chunk_id)
+                _log(f"Leased {chunk_id}{code}{data_note}: {tests}")
                 in_flight.update(chunk_id=chunk_id, lease_token=token)
                 cancelled = threading.Event()
                 current_cancel = (chunk_id, cancelled)
@@ -839,6 +899,7 @@ def poll_and_execute():
                     if cancelled.is_set():
                         raise chunk_runner.ChunkCancelled
                     accepted = submit_results(chunk_id, results, token)
+                    _start_live_log(None)
                     in_flight.update(chunk_id=None, lease_token=None)
                     current_cancel = None
                     if accepted and (repo or sha):  # after the results: never delays or fails the chunk
@@ -847,6 +908,7 @@ def poll_and_execute():
 
             except chunk_runner.ChunkCancelled:
                 cancelled_id = in_flight["chunk_id"]
+                _start_live_log(None)
                 if persistent:
                     in_flight.update(chunk_id=None, lease_token=None)
                     current_cancel = None
@@ -872,6 +934,7 @@ def poll_and_execute():
                 sys.exit(1)
     finally:
         current_cancel = None
+        _start_live_log(None)
         heartbeat_stop.set()
         if in_flight["chunk_id"]:
             release_chunk(in_flight["chunk_id"], in_flight["lease_token"])

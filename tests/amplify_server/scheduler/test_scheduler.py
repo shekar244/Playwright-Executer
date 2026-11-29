@@ -669,6 +669,87 @@ def test_email_delivery_failure_is_persisted_separately_from_the_test_result(adm
     assert item["notification_status"] == "failed" and item["notification_error"] == "SMTP refused"
 
 
+def test_only_the_owner_can_reconstruct_failed_email_content_even_without_smtp(app, admin, user, monkeypatch):
+    job = create(user, notifications={
+        "email": {"enabled": True, "recipients": ["private@example.com"], "on": "always",
+                  "report_name": "Regression"},
+    }).get_json()["job"]
+    owner_id = User.get_by_username("plain").id
+    conn = get_db_connection()
+    for execution_id, state, run_id in (
+        ("failed-email", "failed", "run-copy"),
+        ("sent-email", "sent", "run-copy"),
+        ("not-started", "failed", None),
+    ):
+        conn.execute(
+            """INSERT INTO scheduler_executions
+               (id, job_id, user_id, trigger_type, trigger_key, status, run_id, outcome, error,
+                notification_status)
+               VALUES (?, ?, ?, 'manual', ?, 'failed', ?, 'failed', 'launch failure', ?)""",
+            (execution_id, job["id"], owner_id, f"manual:{execution_id}", run_id, state),
+        )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("amplify_server.scheduler_email.load_smtp_config",
+                        lambda: {"host": "", "from_email": "", "public_url": "https://example.test"})
+    monkeypatch.setattr("amplify_server.server_secrets.load_smtp_config",
+                        lambda: {"public_url": "https://example.test"})
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda _run: ({
+        "status": "completed", "environment": "<qa>", "passed": 3,
+        "tests": ["tests/<script>.py"], "chunks": {},
+    }, None))
+    links = []
+    def share(run_id, user_id, url):
+        links.append((run_id, user_id, url))
+        return {"report_url": "https://example.test/shared-report/token/report.html",
+                "report_download_url": "https://example.test/shared-report/token/download"}
+    monkeypatch.setattr(scheduler, "public_grid_report_links", share)
+    endpoint = "/api/scheduler/executions/failed-email/email-content"
+    assert app.test_client().post(endpoint).status_code == 401
+    assert admin.post(endpoint).status_code == 404
+    assert user.post("/api/scheduler/executions/sent-email/email-content").status_code == 404
+    assert links == []
+    response = user.post(endpoint)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    content = response.get_json()
+    assert "Regression: FAILED" in content["subject"]
+    assert "Environment: <qa>" in content["body"] and "Passed: 3" in content["body"]
+    assert "tests/<script>.py" in content["body"] and "View report: https://example.test/" in content["body"]
+    assert "&lt;qa&gt;" in content["html"] and "tests/&lt;script&gt;.py" in content["html"]
+    assert "<script>" not in content["html"] and "View report" in content["html"]
+    assert links == [("run-copy", owner_id, "https://example.test")]
+    assert content["warning"] == ""
+    not_started = user.post("/api/scheduler/executions/not-started/email-content").get_json()
+    assert "Grid run: not started" in not_started["body"] and "Error: launch failure" in not_started["body"]
+
+
+def test_reconstructing_failed_email_reports_unavailable_grid_data_and_report_links(admin, monkeypatch):
+    job = create(admin).get_json()["job"]
+    conn = get_db_connection()
+    conn.execute(
+        """INSERT INTO scheduler_executions
+           (id, job_id, user_id, trigger_type, trigger_key, status, run_id, notification_status)
+           VALUES ('copy-error', ?, 1, 'manual', 'manual:copy-error', 'completed', 'run-copy', 'failed')""",
+        (job["id"],),
+    )
+    conn.commit()
+    conn.close()
+    endpoint = "/api/scheduler/executions/copy-error/email-content"
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda _run: (None, "offline"))
+    response = admin.post(endpoint)
+    assert response.status_code == 502 and "offline" in response.get_json()["error"]
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda _run: ({"chunks": {}}, None))
+    monkeypatch.setattr("amplify_server.server_secrets.load_smtp_config",
+                        lambda: {"public_url": "https://example.test"})
+    def fail_share(*_args):
+        raise scheduler.SchedulerReportError("not ready", 404)
+    monkeypatch.setattr(scheduler, "public_grid_report_links", fail_share)
+    response = admin.post(endpoint)
+    assert response.status_code == 200
+    assert "not included" in response.get_json()["warning"]
+    assert "View report:" not in response.get_json()["body"]
+
+
 def test_pending_notifications_are_claimed_only_once(admin, monkeypatch):
     job = create(admin).get_json()["job"]
     conn = get_db_connection()

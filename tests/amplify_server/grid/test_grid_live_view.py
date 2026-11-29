@@ -30,6 +30,8 @@ class Coordinator:
             return (self.view, 200) if self.view_status == 200 else ({"error": "This pod has no live view"}, self.view_status)
         if path == f"/api/runs/{RUN}":
             return ({"run_id": RUN, "requested_by": self.owner}, self.run_status)
+        if path == f"/api/runners/{POD}/logs":
+            return {"run_id": RUN, "chunk_id": VIEW["chunk_id"], "text": "live output"}, 200
         return {"error": "unexpected"}, 500
 
 
@@ -78,6 +80,31 @@ def test_someone_else_cannot_watch_another_persons_run(make_client):
     resp = client.get(f"/api/grid/pods/{POD}/view")
 
     assert resp.status_code == 403 and "password" not in resp.get_json()
+
+
+def test_live_logs_require_the_owner_and_stay_scoped_to_the_original_chunk(make_client):
+    client, _, _ = make_client("shekar")
+    path = f"/api/grid/pods/{POD}/logs"
+    response = client.get(path)
+    assert response.status_code == 200 and response.get_json()["text"] == "live output"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert client.get(path + "?chunk_id=another").status_code == 409
+    other, _, _ = make_client("mallory")
+    assert other.get(path).status_code == 403
+
+
+def test_live_logs_reject_a_coordinator_response_for_another_run(make_client, monkeypatch):
+    fake = Coordinator()
+
+    def swapped(method, path, params=None, body=None, timeout=None):
+        if path.endswith("/logs"):
+            return {"run_id": "other-run", "chunk_id": VIEW["chunk_id"], "text": "private"}, 200
+        return fake(method, path, params, body, timeout)
+
+    client, _, _ = make_client("shekar")
+    monkeypatch.setattr(grid, "coordinator_request", swapped)
+    response = client.get(f"/api/grid/pods/{POD}/logs")
+    assert response.status_code == 409 and "private" not in response.get_data(as_text=True)
 
 
 def test_an_admin_can_watch_any_pod_even_between_runs(make_client):

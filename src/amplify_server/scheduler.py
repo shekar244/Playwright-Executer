@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from amplify_server.models.db import get_db_connection
 from amplify_server.models.user import User
 from amplify_server.scheduler_email import (
-    SchedulerEmailError, normalize_recipients, send_completion,
+    SchedulerEmailError, clipboard_html, completion_message, normalize_recipients, send_completion,
 )
 
 log = logging.getLogger(__name__)
@@ -398,6 +398,53 @@ def list_executions(user_id: int, limit: int = 50) -> list[dict]:
         execution["is_owner"] = is_owner
         executions.append(execution)
     return executions
+
+
+def failed_email_content(execution_id: str, user_id: int) -> dict:
+    """Reconstruct a failed notification for its owner without sending email."""
+    conn = get_db_connection()
+    try:
+        execution = conn.execute(
+            """SELECT e.* FROM scheduler_executions e
+               JOIN scheduler_jobs j ON j.id = e.job_id
+               WHERE e.id = ? AND e.user_id = ? AND j.user_id = ?
+                 AND e.notification_status = 'failed'""",
+            (execution_id, user_id, user_id),
+        ).fetchone()
+        job = conn.execute("SELECT * FROM scheduler_jobs WHERE id = ? AND user_id = ?",
+                           (execution["job_id"], user_id)).fetchone() if execution else None
+    finally:
+        conn.close()
+    if not execution or not job:
+        raise KeyError(execution_id)
+    execution_payload = dict(execution)
+    detail = {}
+    warning = ""
+    if execution["run_id"]:
+        from amplify_server import grid_data
+        from amplify_server.routes.grid import _ID
+        if not _ID.fullmatch(execution["run_id"]):
+            raise SchedulerEmailError("The Grid run ID is invalid")
+        detail, error = grid_data.get_run(execution["run_id"])
+        if not isinstance(detail, dict):
+            raise SchedulerEmailError(f"Could not load the Grid run: {error or 'invalid response'}")
+        from amplify_server.server_secrets import load_smtp_config
+        public_url = str(load_smtp_config().get("public_url") or "").rstrip("/")
+        if public_url:
+            try:
+                links = public_grid_report_links(execution["run_id"], user_id, public_url)
+                execution_payload.update(report_url=links["report_url"],
+                                         download_url=links["report_download_url"])
+            except SchedulerReportError as exc:
+                log.warning("Could not create a report link for copied email %s: %s", execution_id, exc)
+                warning = "Report links could not be created and are not included."
+        else:
+            warning = "Report links are not included because the public URL is not configured."
+    definition = _definition(job)
+    message = completion_message(definition, execution_payload, detail, [], copy_only=True)
+    return {"subject": str(message["Subject"]),
+            "body": message.get_body(preferencelist=("plain",)).get_content(),
+            "html": clipboard_html(message), "warning": warning}
 
 
 def hook_execution_status(execution_id: str) -> dict:

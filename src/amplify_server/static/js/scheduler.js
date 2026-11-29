@@ -16,6 +16,8 @@ let _sHookCredentials = new Map();
 let _sInitialized = false;
 let _sTimer = null;
 let _sRepoLoaded = '';
+let _sEmailRequest = 0;
+let _sEmailCopyData = null;
 
 const _sEl = (id) => document.getElementById(id);
 const _sEsc = (value) => String(value ?? '').replace(/[&<>"']/g, c => (
@@ -680,6 +682,15 @@ function _sRenderExecutions() {
     emailBadge.title = item.notification_error || (item.has_notification_error
       ? 'Only the schedule owner can view email error details' : '');
     email.append(emailBadge);
+    if (emailState === 'failed' && item.is_owner === true) {
+      const copyButton = document.createElement('button');
+      copyButton.type = 'button';
+      copyButton.className = 'btn btn-sm';
+      copyButton.dataset.schedEmail = item.id;
+      copyButton.textContent = 'Copy email';
+      copyButton.title = 'Reconstruct the failed email for copying';
+      email.append(copyButton);
+    }
     tr.append(email);
     const error = document.createElement('td');
     error.textContent = item.error || (item.has_error
@@ -858,6 +869,73 @@ async function _sCopyHookToken() {
   _sMessage('External trigger token copied.', 'ok');
 }
 
+async function _sShowFailedEmail(executionId) {
+  const dialog = _sEl('schedEmailCopyDialog');
+  if (dialog.open) return;
+  const request = ++_sEmailRequest;
+  const subject = _sEl('schedEmailCopySubject');
+  const preview = _sEl('schedEmailCopyPreview');
+  const status = _sEl('schedEmailCopyStatus');
+  _sEmailCopyData = null;
+  subject.value = '';
+  preview.removeAttribute('srcdoc');
+  status.textContent = 'Loading email content…';
+  _sEl('schedEmailCopyButton').disabled = true;
+  dialog.showModal();
+  try {
+    const data = await _sFetch(`/api/scheduler/executions/${encodeURIComponent(executionId)}/email-content`,
+      { method: 'POST' });
+    if (request !== _sEmailRequest) return;
+    if (typeof data.subject !== 'string' || typeof data.body !== 'string' || typeof data.html !== 'string') {
+      throw new Error('The email content response was invalid.');
+    }
+    _sEmailCopyData = data;
+    subject.value = data.subject;
+    preview.srcdoc = data.html;
+    status.textContent = data.warning || '';
+    _sEl('schedEmailCopyButton').disabled = false;
+  } catch (error) {
+    if (request === _sEmailRequest) status.textContent = error.message;
+  }
+}
+
+async function _sCopyFailedEmail() {
+  const data = _sEmailCopyData;
+  if (!data) return;
+  const status = _sEl('schedEmailCopyStatus');
+  const plain = `Subject: ${data.subject}\n\n${data.body}`;
+  try {
+    if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error('Clipboard unavailable');
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/html': new Blob([data.html], { type: 'text/html' }),
+      'text/plain': new Blob([plain], { type: 'text/plain' }),
+    })]);
+    status.textContent = 'Formatted email copied.';
+    return;
+  } catch (error) {
+    let written = false;
+    const onCopy = event => {
+      if (!event.clipboardData) return;
+      event.clipboardData.setData('text/html', data.html);
+      event.clipboardData.setData('text/plain', plain);
+      event.preventDefault();
+      written = true;
+    };
+    document.addEventListener('copy', onCopy);
+    try {
+      if (document.execCommand('copy') && written) {
+        status.textContent = 'Formatted email copied.';
+        return;
+      }
+    } catch (copyError) {
+      status.textContent = 'Clipboard unavailable. Select the email preview and copy it manually.';
+    } finally {
+      document.removeEventListener('copy', onCopy);
+    }
+    status.textContent = 'Clipboard unavailable. Select the email preview and copy it manually.';
+  }
+}
+
 function _sBind() {
   _sEl('schedNew').addEventListener('click', () => _sSetEditor());
   _sEl('schedRefresh').addEventListener('click', () => loadScheduler().catch(error => _sMessage(error.message, 'err')));
@@ -867,6 +945,16 @@ function _sBind() {
   _sEl('schedRotateHook').addEventListener('click', _sRotate);
   _sEl('schedCopyHook').addEventListener('click', _sCopyHook);
   _sEl('schedCopyHookToken').addEventListener('click', _sCopyHookToken);
+  _sEl('schedEmailCopyButton').addEventListener('click', _sCopyFailedEmail);
+  _sEl('schedEmailCopyClose').addEventListener('click', () => _sEl('schedEmailCopyDialog').close());
+  _sEl('schedEmailCopyDialog').addEventListener('close', () => {
+    if (!_sEl('schedEmailCopyDialog').open) {
+      _sEmailRequest++;
+      _sEmailCopyData = null;
+      _sEl('schedEmailCopySubject').value = '';
+      _sEl('schedEmailCopyPreview').removeAttribute('srcdoc');
+    }
+  });
   _sEl('schedReloadTests').addEventListener('click', () => {
     _sLoadTests(_sEl('schedRepoPath').value, _sSelectedIds())
       .catch(error => _sMessage(error.message, 'err'));
@@ -920,6 +1008,11 @@ function _sBind() {
     if (job) _sSetEditor(job);
   });
   _sEl('schedExecutionBody').addEventListener('click', event => {
+    const emailButton = event.target.closest('[data-sched-email]');
+    if (emailButton) {
+      _sShowFailedEmail(emailButton.dataset.schedEmail);
+      return;
+    }
     const reportButton = event.target.closest('[data-sched-report]');
     if (reportButton) {
       if (typeof dashViewReport === 'function') {

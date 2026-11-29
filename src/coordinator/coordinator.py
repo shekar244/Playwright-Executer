@@ -141,7 +141,8 @@ def create_run(req: RunRequest, db: Session = Depends(get_db)):
     browsers = list(dict.fromkeys(validate_browser(b) for b in req.browsers))
     tests = list(dict.fromkeys(req.tests))
     pytest_args = [a.model_dump() for a in req.pytest_args] or None
-    environment = selected_environment(pytest_args or [])
+    environment = (req.report_environment if req.report_environment is not None
+                   else selected_environment(pytest_args or []))
     if req.test_data_ref and store.test_data_file(req.test_data_ref) is None:
         raise HTTPException(status_code=422, detail="Grid test-data snapshot not found")
 
@@ -238,6 +239,9 @@ def cancel_run(run_id: str, db: Session = Depends(get_db)):
         .filter(TestChunkRecord.run_id == run_id, TestChunkRecord.status.in_(("pending", "running")))
         .update({"status": "cancelled", "updated_at": _utcnow()}, synchronize_session=False)
     )
+    db.query(RunnerRecord).filter(RunnerRecord.run_id == run_id).update(
+        {"live_log": None}, synchronize_session=False,
+    )
     db.commit()
     return {"cancelled_chunks": cancelled, "shutdown_requested": bool(cancelled),
             **summarize_runs(db, [run])[0]}
@@ -255,7 +259,7 @@ def delete_run(run_id: str, db: Session = Depends(get_db)):
         .delete(synchronize_session=False)
     )
     db.query(RunnerRecord).filter(RunnerRecord.run_id == run_id).update(
-        {"status": "idle", "run_id": None, "current_chunk": None, "last_seen": _utcnow()},
+        {"status": "idle", "run_id": None, "current_chunk": None, "last_seen": _utcnow(), "live_log": None},
         synchronize_session=False,
     )
     db.delete(run)

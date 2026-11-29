@@ -25,10 +25,12 @@ def touch_runner(
     run_id: Optional[str] = None,
 ) -> None:
     now = _utcnow()
-    runner = db.get(RunnerRecord, runner_id)
+    runner = db.get(RunnerRecord, runner_id, with_for_update=True)
     if runner is None:
         runner = RunnerRecord(runner_id=runner_id, started_at=now)
         db.add(runner)
+    if runner.current_chunk != chunk_id or status != "busy":
+        runner.live_log = None
     runner.browser = browser or runner.browser
     runner.status = status
     runner.current_chunk = chunk_id
@@ -197,5 +199,9 @@ def requeue_stale_chunks(db: Session) -> int:
         ),
         {"timeout": LEASE_TIMEOUT_SECONDS},
     )
+    db.query(RunnerRecord).filter(
+        RunnerRecord.live_log.isnot(None),
+        RunnerRecord.last_seen < _utcnow() - timedelta(seconds=LEASE_TIMEOUT_SECONDS),
+    ).update({"live_log": None}, synchronize_session=False)
     db.commit()
     return result.rowcount

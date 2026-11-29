@@ -119,6 +119,16 @@ def test_the_reaper_leaves_a_live_runners_chunk_and_its_token_alone(sessions):
         assert _row(s) == ("running", "pgt-live", token)
 
 
+def test_live_log_migration_preserves_existing_runners_and_is_idempotent(engine):
+    statement = next(m for m in db._MIGRATIONS if "ADD COLUMN IF NOT EXISTS live_log" in m)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TEMPORARY TABLE runners (runner_id VARCHAR PRIMARY KEY) ON COMMIT DROP"))
+        conn.execute(text("INSERT INTO runners (runner_id) VALUES ('old-runner')"))
+        conn.execute(text(statement))
+        conn.execute(text(statement))
+        assert conn.execute(text("SELECT runner_id, live_log FROM runners")).all() == [("old-runner", None)]
+
+
 def test_the_endpoints_enforce_the_token_end_to_end(sessions, coordinator):
     from coordinator.schemas import TestResultSubmission
     with sessions() as s:

@@ -52,6 +52,9 @@ def test_dashboard_sections_toggle_from_the_full_bar_and_offer_playwright_viewer
         assert f'aria-controls="{view}"' in body
     assert 'id="dashArtifactModal"' in body
     assert 'id="dashTraceFrame"' in body and 'id="dashVideoPlayer"' in body
+    assert 'id="dashArtifactWebViewer" href="https://trace.playwright.dev/"' in body
+    assert 'rel="noopener noreferrer" referrerpolicy="no-referrer"' in body
+    assert 'id="dashArtifactWebHelp"' in body
     assert "<th>Artifacts</th>" in body
     assert "_dashToggleSection(header.dataset.dashSectionToggle)" in script
     assert "data-artifacts-run" in script and "new URL('/trace-viewer/', window.location.href)" in script
