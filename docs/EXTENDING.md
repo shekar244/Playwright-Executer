@@ -123,6 +123,21 @@ Add page-specific styles to `src/amplify_server/static/css/amplify.css` (or a `<
 
 ---
 
+## Test Data JSON editing
+
+The Test Data tab offers **View / edit JSON** beside JSON files in both the user's Grid data folder and their active
+repository. Records start collapsed; `name`, `tag`, `title` or `id` is used as the record label when available.
+Expand a record, then its nested sections to edit keys and values in a two-column layout without a type selector.
+Arrays retain their indices, and all scalar values are saved as JSON strings. Existing numbers are converted using
+their original text (without browser rounding); booleans and null become `"true"`, `"false"` and `"null"`.
+Existing strings retain their full contents, including leading zeros, whitespace and line breaks.
+Conversion is shown in the editor but only written when **Save JSON** is selected. **Collapse all** returns to compact rows.
+**Save JSON** writes the same file; it does not commit repository changes. Unsaved edits require confirmation before
+closing or opening another file. If the file changed since opening, reopen it rather than overwriting the newer version.
+The editor supports UTF-8 JSON up to 2 MiB, 40 nesting levels and 10,000 values. Duplicate keys and non-standard
+numeric constants are refused to avoid silent data loss; oversized files are rejected rather than truncated.
+The normal upload action remains available for other files.
+
 ## Making a new tab controllable by admins
 
 Admins show or hide tabs for **all users** in **Admin Panel → Tab Visibility** (settings are stored server-wide in `server_config.json`, not in any user's `config.json`). The list of tabs lives in one place — `UI_TAB_CATALOG` in `src/amplify_server/server_secrets.py` — and the Admin Panel checkboxes, the `ui_tabs` value returned by `/api/config`, and `applyUiTabs()` in `base.html` all derive from it. Two steps plug a new tab in.

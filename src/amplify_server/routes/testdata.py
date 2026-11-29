@@ -3,12 +3,16 @@ Blueprint: Test Data routes
   GET    /api/testdata/tree   - list folders and files in the repo or the user's Grid data folder
   POST   /api/testdata/upload - upload files to the selected space/folder
   DELETE /api/testdata/file   - delete a file from the selected space/folder
+  GET/PUT /api/testdata/json  - read or edit an existing JSON file in that space
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 
 from flask import Blueprint, g, jsonify, request
@@ -26,6 +30,118 @@ GRID_SPACE = "grid"
 MAX_FILE_BYTES = 100 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
 _COPY_BLOCK = 1024 * 1024
+MAX_JSON_BYTES = 2 * 1024 * 1024
+_json_lock = threading.Lock()
+
+
+def _editor_json(content: str) -> tuple[str, bool]:
+    converted = False
+
+    def number(text):
+        nonlocal converted
+        converted = True
+        return text
+
+    def invalid_constant(_text):
+        raise ValueError("JSON numbers must be finite")
+
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate JSON keys cannot be edited safely")
+            result[key] = value
+        return result
+
+    data = json.loads(content, object_pairs_hook=pairs, parse_int=number, parse_float=number,
+                      parse_constant=invalid_constant)
+    holder = {"value": data}
+    pending = [(holder, "value", 0)]
+    count = 0
+    while pending:
+        parent, key, depth = pending.pop()
+        value = parent[key]
+        count += 1
+        if depth > 40 or count > 10000:
+            raise ValueError("The JSON editor supports up to 40 levels and 10,000 values")
+        if isinstance(value, dict):
+            pending.extend((value, child, depth + 1) for child in value)
+        elif isinstance(value, list):
+            pending.extend((value, child, depth + 1) for child in range(len(value)))
+        elif not isinstance(value, str):
+            parent[key] = "null" if value is None else "true" if value else "false"
+            converted = True
+    return json.dumps(holder["value"], indent=2) + "\n", converted
+
+
+@bp.route("/api/testdata/json", methods=["GET", "PUT"])
+@require_auth
+def testdata_json():
+    if request.method == "PUT":
+        body, error = json_object()
+        if error:
+            return error
+    else:
+        body = request.args
+    for field in ("space", "folder", "name"):
+        if not isinstance(body.get(field), str):
+            return jsonify({"error": f"{field} must be text"}), 400
+    space = _space(body["space"])
+    root, space, error = _root_for(g.user.id, space)
+    if error:
+        return jsonify({"error": error}), 400
+    folder, error = _folder_path(root, body["folder"], repository=space == REPO_SPACE)
+    if error:
+        return jsonify({"error": error}), 400
+    name = body["name"]
+    if _safe_filename(name) != name or not name.lower().endswith(".json"):
+        return jsonify({"error": "Select a JSON file name without a path"}), 400
+    target = folder / name
+    if target.is_symlink():
+        return jsonify({"error": "Symbolic links cannot be edited"}), 400
+    temp_path = None
+    try:
+        with _json_lock:
+            if not target.is_file():
+                return jsonify({"error": "JSON file not found"}), 404
+            with target.open("rb") as source:
+                raw = source.read(MAX_JSON_BYTES + 1)
+            if len(raw) > MAX_JSON_BYTES:
+                return jsonify({"error": "The JSON editor supports files up to 2 MiB"}), 413
+            version = hashlib.sha256(raw).hexdigest()
+            if request.method == "GET":
+                content, converted = _editor_json(raw.decode("utf-8-sig"))
+            else:
+                content = body.get("content")
+                if not isinstance(content, str) or not isinstance(body.get("version"), str):
+                    return jsonify({"error": "content and version must be text"}), 400
+                if body["version"] != version:
+                    return jsonify({"error": "This file changed. Reopen it before saving your edits."}), 409
+                saved = content.encode("utf-8")
+                if len(saved) > MAX_JSON_BYTES or _total_bytes(root) - len(raw) + len(saved) > MAX_TOTAL_BYTES:
+                    return jsonify({"error": "Saving exceeds the Test Data size limit"}), 413
+                content, converted = _editor_json(content)
+                saved = content.encode("utf-8")
+                if len(saved) > MAX_JSON_BYTES or _total_bytes(root) - len(raw) + len(saved) > MAX_TOTAL_BYTES:
+                    return jsonify({"error": "Saving exceeds the Test Data size limit"}), 413
+                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as temp:
+                    temp_path = Path(temp.name)
+                    temp.write(saved)
+                temp_path.chmod(stat.S_IMODE(target.stat().st_mode))
+                os.replace(temp_path, target)
+                version = hashlib.sha256(saved).hexdigest()
+    except (ValueError, RecursionError) as exc:
+        return jsonify({"error": f"Cannot edit JSON: {exc}"}), 422
+    except OSError:
+        return jsonify({"error": "Could not read or save the JSON file"}), 500
+    finally:
+        if temp_path:
+            temp_path.unlink(missing_ok=True)
+    if request.method == "PUT":
+        ActivityLog.record(g.user.id, "testdata_edit", f"Edited JSON in {space} Test Data", request.remote_addr)
+    response = jsonify({"content": content, "version": version, "converted": converted})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _active_repo(user_id: int) -> tuple[Path | None, str | None]:

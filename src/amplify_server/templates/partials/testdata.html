@@ -36,13 +36,26 @@
     <div class="td-table-wrap">
       <table class="history-tbl td-table">
         <thead>
-          <tr><th>Name</th><th>Size</th><th>Modified</th><th style="width:90px;">Action</th></tr>
+          <tr><th>Name</th><th>Size</th><th>Modified</th><th>Action</th></tr>
         </thead>
         <tbody id="tdFileRows">
           <tr><td colspan="4" class="hint">Loading Grid test data…</td></tr>
         </tbody>
       </table>
     </div>
+    <section id="tdJsonEditor" class="td-json-editor" hidden aria-labelledby="tdJsonTitle">
+      <div class="td-json-header">
+        <strong id="tdJsonTitle"></strong>
+        <div class="td-toolbar">
+          <button type="button" class="btn btn-sm" id="tdJsonCollapse">Collapse all</button>
+          <button type="button" class="btn btn-sm" id="tdJsonClose">Close</button>
+          <button type="button" class="btn btn-accent" id="tdJsonSave" disabled>Save JSON</button>
+        </div>
+      </div>
+      <div class="hint">Expand a record, then its sections to edit keys and values. All values are saved as strings with Save JSON.</div>
+      <div id="tdJsonStatus" class="hint" role="status"></div>
+      <div id="tdJsonRows"></div>
+    </section>
   </main>
 </div>
 
@@ -100,4 +113,15 @@
   .td-drop.dragging { border-color:var(--accent); background:rgba(137,180,250,.08); }
   .td-table-wrap { overflow:auto; border:1px solid var(--border); border-radius:var(--radius); }
   .td-table { width:100%; }
+  .td-json-editor { border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); padding:12px; }
+  .td-json-editor[hidden] { display:none; }
+  .td-json-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; }
+  #tdJsonTitle { overflow-wrap:anywhere; }
+  .td-json-node { border:1px solid var(--border); border-radius:6px; margin-top:8px; }
+  .td-json-node > summary { padding:10px; cursor:pointer; overflow-wrap:anywhere; font-size:12px; font-weight:600; }
+  .td-json-children { padding:0 10px 10px; }
+  .td-json-field { display:grid; grid-template-columns:minmax(100px, 1fr) minmax(150px, 2fr); gap:8px; align-items:start; margin-top:8px; }
+  .td-json-field input, .td-json-field textarea { width:100%; box-sizing:border-box; min-width:0; }
+  .td-json-field textarea { min-height:34px; resize:vertical; }
+  @media (max-width:700px) { .td-json-field { grid-template-columns:1fr; } }
 </style>

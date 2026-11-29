@@ -69,7 +69,8 @@ function makeContext(files) {
       style: {}, dataset: {}, options: [], className: '',
       classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
       children: [],
-      addEventListener() {}, appendChild(child) { this.children.push(child); },
+      events: {}, addEventListener(type, fn) { this.events[type] = fn; },
+      appendChild(child) { this.children.push(child); },
       append(...children) { this.children.push(...children); }, replaceChildren(...children) { this.children = [...children]; },
       contains(node) { return this.children.includes(node); },
       remove() {}, removeAttribute(name) { if (name === 'src') this.src = ''; },
@@ -97,6 +98,7 @@ function makeContext(files) {
   const calls = { fetches: [] };
   const sandbox = {
     document, console, setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    addEventListener: (type, fn) => { listeners[type] = fn; },
     getComputedStyle: () => ({ getPropertyValue: () => '' }), localStorage: { getItem: () => null, setItem() {} },
     navigator: {}, Intl, URLSearchParams, Option: function Option() {}, confirm: () => false,
     fetch: async (url) => { calls.fetches.push(url); return files.respond(url); },
@@ -719,11 +721,32 @@ async function checkScheduler() {
   }
 }
 
+function checkTestDataJson() {
+  const { ctx, els } = makeContext({ respond: () => json({}) });
+  load(ctx, 'testdata.js');
+  const hostile = [{ name: HOSTILE_TEXT[0], section: { [HOSTILE_TEXT[1]]: HOSTILE_TEXT[2], '__proto__': null } }];
+  evalIn(ctx, `_tdJson = {holder:{value:${JSON.stringify(hostile)}}, dirty:false}; _tdRenderJson();`);
+  const record = els.tdJsonRows.children[0];
+  record.open = true;
+  record.events.toggle();
+  const section = record.children[1].children[1];
+  section.open = true;
+  section.events.toggle();
+  const descendants = node => [node, ...node.children.flatMap(descendants)];
+  const nodes = descendants(els.tdJsonRows);
+  if (nodes.some(node => node.innerHTML)) problems.push('test data JSON: untrusted content was rendered as HTML');
+  if (!nodes.some(node => node.textContent.includes(HOSTILE_TEXT[0]))
+      || !nodes.some(node => node.value === HOSTILE_TEXT[2])) {
+    problems.push('test data JSON: hostile labels and values must appear as text');
+  }
+}
+
 (async () => {
   try {
     await checkGrid();
     await checkDashboard();
     await checkScheduler();
+    checkTestDataJson();
   } catch (e) {
     problems.push(`the check itself crashed: ${e && e.stack || e}`);
   }

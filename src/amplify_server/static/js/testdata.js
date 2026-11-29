@@ -4,6 +4,10 @@ let _tdSelectedSpace = 'grid';
 let _tdSelectedFolder = '.';
 let _tdExpandedFolders = new Set(['.']);
 let _tdRootLabel = 'Repository root';
+let _tdJson = null;
+let _tdJsonRequest = 0;
+let _tdJsonSaving = false;
+let _tdJsonSummaries = [];
 
 function _tdFormatBytes(size) {
   if (!size) return '0 B';
@@ -75,7 +79,9 @@ async function _tdLoad() {
       <td style="font-family:var(--mono);">${escHtml(file.name)}</td>
       <td>${escHtml(_tdFormatBytes(file.size))}</td>
       <td>${escHtml(file.modified ? new Date(file.modified * 1000).toLocaleString() : '')}</td>
-      <td><button type="button" class="btn btn-sm td-delete" data-name="${escHtml(file.name)}">Delete</button></td>
+      <td>${file.name.toLowerCase().endsWith('.json')
+        ? `<button type="button" class="btn btn-sm td-json-open" data-name="${escHtml(file.name)}">View / edit JSON</button> `
+        : ''}<button type="button" class="btn btn-sm td-delete" data-name="${escHtml(file.name)}">Delete</button></td>
     </tr>
   `).join('') : '<tr><td colspan="4" class="hint">This folder has no files.</td></tr>';
   _tdSetStatus(`${data.server_path || data.repo || 'Test Data'}: ${files.length} file(s)`, false);
@@ -236,10 +242,184 @@ function initTestData() {
 
   const rows = document.getElementById('tdFileRows');
   if (rows) rows.onclick = event => {
+    const json = event.target.closest('.td-json-open');
+    if (json) { _tdOpenJson(json.dataset.name); return; }
     const button = event.target.closest('.td-delete');
     if (button) _tdDelete(button.dataset.name);
+  };
+  document.getElementById('tdJsonSave').onclick = _tdSaveJson;
+  document.getElementById('tdJsonClose').onclick = _tdCloseJson;
+  document.getElementById('tdJsonCollapse').onclick = () => {
+    document.querySelectorAll('#tdJsonRows details').forEach(row => { row.open = false; });
   };
 
   if (!_tdInitialized) _tdInitialized = true;
   _tdLoad();
 }
+
+function _tdJsonStatus(message, error = false) {
+  const status = document.getElementById('tdJsonStatus');
+  status.textContent = message;
+  status.style.color = error ? 'var(--red)' : 'var(--text-muted)';
+}
+
+function _tdCloseJson() {
+  if (_tdJsonSaving) return false;
+  if (_tdJson?.dirty && !confirm('Discard unsaved JSON changes?')) return false;
+  _tdJsonRequest++;
+  _tdJson = null;
+  _tdJsonSummaries = [];
+  document.getElementById('tdJsonRows').replaceChildren();
+  document.getElementById('tdJsonEditor').hidden = true;
+  return true;
+}
+
+async function _tdOpenJson(name) {
+  if (!_tdCloseJson()) return;
+  const request = ++_tdJsonRequest;
+  const file = { space: _tdSelectedSpace, folder: _tdSelectedFolder, name };
+  document.getElementById('tdJsonEditor').hidden = false;
+  document.getElementById('tdJsonTitle').textContent = `${file.space} / ${file.folder} / ${name}`;
+  document.getElementById('tdJsonSave').disabled = true;
+  _tdJsonStatus('Loading JSON…');
+  try {
+    const response = await fetch(`/api/testdata/json?${new URLSearchParams(file)}`);
+    const data = await response.json();
+    if (request !== _tdJsonRequest) return;
+    if (!response.ok) throw new Error(data.error || 'Could not load JSON');
+    _tdJson = { ...file, version: data.version, holder: { value: JSON.parse(data.content) }, dirty: data.converted === true };
+    _tdRenderJson();
+    document.getElementById('tdJsonSave').disabled = !_tdJson.dirty;
+    _tdJsonStatus(_tdJson.dirty
+      ? 'Existing scalar values will be saved as strings. Save JSON to apply.'
+      : 'Records and sections start collapsed. Values are saved as strings.');
+  } catch (error) {
+    if (request === _tdJsonRequest) _tdJsonStatus(error.message, true);
+  }
+}
+
+function _tdJsonLabel(value, key) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const name of ['name', 'tag', 'title', 'id']) {
+      if (['string', 'number'].includes(typeof value[name]) && String(value[name])) {
+        return `${value[name]} · ${key}`;
+      }
+    }
+  }
+  return String(key);
+}
+
+function _tdJsonChanged() {
+  _tdJson.dirty = true;
+  document.getElementById('tdJsonSave').disabled = false;
+  _tdJsonStatus('Unsaved changes');
+  _tdJsonSummaries.forEach(({ summary, parent, key }) => {
+    summary.textContent = _tdJsonLabel(parent[key], key);
+  });
+}
+
+function _tdJsonNode(parent, initialKey, editableKey = true) {
+  let key = initialKey;
+  const value = parent[key];
+  if (value !== null && typeof value === 'object') {
+    const details = document.createElement('details');
+    details.className = 'td-json-node';
+    const summary = document.createElement('summary');
+    summary.textContent = _tdJsonLabel(value, key);
+    details.append(summary);
+    _tdJsonSummaries.push({ summary, parent, key });
+    let loaded = false;
+    details.addEventListener('toggle', () => {
+      if (!details.open || loaded) return;
+      loaded = true;
+      const children = document.createElement('div');
+      children.className = 'td-json-children';
+      const entries = Object.keys(value);
+      entries.forEach(child => children.append(_tdJsonNode(value, child, !Array.isArray(value))));
+      if (!entries.length) children.textContent = Array.isArray(value) ? 'Empty array' : 'Empty section';
+      details.append(children);
+    });
+    return details;
+  }
+  const row = document.createElement('div');
+  row.className = 'td-json-field';
+  const keyInput = document.createElement('input');
+  keyInput.value = key;
+  keyInput.readOnly = !editableKey;
+  keyInput.setAttribute('aria-label', `Key ${key}`);
+  keyInput.addEventListener('input', _tdJsonChanged);
+  keyInput.addEventListener('change', () => {
+    const next = keyInput.value;
+    if (next !== key && Object.hasOwn(parent, next)) {
+      keyInput.setCustomValidity('This key already exists in the section.');
+      _tdJsonStatus('This key already exists in the section.', true);
+      return;
+    }
+    keyInput.setCustomValidity('');
+    if (next === key) return;
+    Object.defineProperty(parent, next, { value: parent[key], enumerable: true, writable: true, configurable: true });
+    delete parent[key];
+    key = next;
+    _tdJsonChanged();
+  });
+  const input = document.createElement('textarea');
+  input.setAttribute('aria-label', `Value for ${key}`);
+  input.value = value;
+  input.addEventListener('input', () => {
+    parent[key] = input.value;
+    _tdJsonChanged();
+  });
+  row.append(keyInput, input);
+  return row;
+}
+
+function _tdRenderJson() {
+  const rows = document.getElementById('tdJsonRows');
+  rows.replaceChildren();
+  _tdJsonSummaries = [];
+  const root = _tdJson.holder.value;
+  const isRecord = root && !Array.isArray(root) && typeof root === 'object'
+    && ['name', 'tag'].some(key => typeof root[key] === 'string');
+  if (root !== null && typeof root === 'object' && !isRecord) {
+    Object.keys(root).forEach(key => rows.append(_tdJsonNode(root, key, !Array.isArray(root))));
+    if (!Object.keys(root).length) rows.textContent = 'Empty JSON';
+  } else rows.append(_tdJsonNode(_tdJson.holder, 'value', false));
+}
+
+async function _tdSaveJson() {
+  if (!_tdJson || _tdJsonSaving) return;
+  const invalid = [...document.querySelectorAll('#tdJsonRows input, #tdJsonRows textarea')]
+    .find(input => !input.checkValidity());
+  if (invalid) {
+    _tdJsonStatus('Correct invalid fields before saving.', true);
+    invalid.reportValidity();
+    return;
+  }
+  _tdJsonSaving = true;
+  document.getElementById('tdJsonSave').disabled = true;
+  document.getElementById('tdJsonRows').inert = true;
+  try {
+    const { space, folder, name, version } = _tdJson;
+    const response = await fetch('/api/testdata/json', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ space, folder, name, version, content: JSON.stringify(_tdJson.holder.value, null, 2) + '\n' }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not save JSON');
+    _tdJson.version = data.version;
+    _tdJson.dirty = false;
+    _tdJsonStatus('JSON saved.');
+  } catch (error) {
+    _tdJsonStatus(error.message, true);
+  } finally {
+    _tdJsonSaving = false;
+    document.getElementById('tdJsonRows').inert = false;
+    document.getElementById('tdJsonSave').disabled = !_tdJson.dirty;
+  }
+}
+
+window.addEventListener('beforeunload', event => {
+  if (!_tdJson?.dirty) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
