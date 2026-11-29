@@ -89,3 +89,11 @@ with sync_playwright() as p:
     print("Edge launched:", browser.version)
     browser.close()
 PY
+
+
+oc set env deployment/playwright-edge-runner \
+  HOME=/tmp \
+  XDG_CONFIG_HOME=/tmp/edge-config \
+  XDG_CACHE_HOME=/tmp/edge-cache
+
+oc rollout status deployment/playwright-edge-runner
