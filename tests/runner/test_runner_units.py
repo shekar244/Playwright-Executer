@@ -294,3 +294,132 @@ def test_publish_playwright_only_uploads_when_files_exist(runner, coordinator, t
     coordinator.events.clear()
     runner.publish_playwright("c-2", str(tmp_path / "empty"))
     assert coordinator.events == []
+
+
+def test_framework_and_pytest_artifacts_are_collected_together_before_snapshot_cleanup(runner, tmp_path, monkeypatch):
+    snapshot = tmp_path / "work" / "chunks" / "chunk1" / "repo" / ("a" * 40)
+    traces = snapshot / "outputs" / "traces"
+    videos = snapshot / "outputs" / "videos"
+    traces.mkdir(parents=True)
+    videos.mkdir(parents=True)
+    (traces / "stale.zip").write_bytes(b"old trace")
+    (traces / "changed.zip").write_bytes(b"old")
+    output = tmp_path / "playwright"
+    monkeypatch.setattr(runner, "resolve_code", lambda *_: snapshot)
+
+    def run(*args, **kwargs):
+        (output / "pytest-test").mkdir()
+        (output / "pytest-test" / "trace.zip").write_bytes(b"pytest trace")
+        (output / "pytest-test" / "video.mp4").write_bytes(b"pytest video")
+        (traces / "changed.zip").write_bytes(b"new trace")
+        (traces / "another-test.zip").write_bytes(b"second trace")
+        (snapshot / "traces").mkdir()
+        (snapshot / "traces" / "another-test.zip").write_bytes(b"root trace")
+        (videos / "nested").mkdir()
+        (videos / "nested" / "test.webm").write_bytes(b"video")
+        (videos / "ignored.txt").write_bytes(b"ignored")
+        return {"success": True}
+
+    monkeypatch.setattr(runner, "_run_chunk", run)
+    assert runner.run_assigned_tests(["test.py::test_a"], repo="repo", sha="a" * 40,
+                                     playwright_dir=str(output)) == [{"success": True}]
+
+    assert not snapshot.exists()
+    members = _members(runner.pack_playwright(str(output), 100_000))
+    assert sorted(members.values()) == [
+        b"new trace", b"pytest trace", b"pytest video", b"root trace", b"second trace", b"video",
+    ]
+    assert sum(name.endswith("/trace.zip") for name in members) == 4
+    assert sum(name.endswith(".mp4") for name in members) == 1
+    assert sum(name.endswith(".webm") for name in members) == 1
+
+
+def test_repository_root_traces_are_collected_when_there_is_no_outputs_directory(runner, tmp_path, monkeypatch):
+    snapshot = tmp_path / "work" / "chunks" / "chunk1" / "repo" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    output = tmp_path / "playwright"
+    monkeypatch.setattr(runner, "resolve_code", lambda *_: snapshot)
+
+    def run(*args, **kwargs):
+        (snapshot / "traces").mkdir()
+        (snapshot / "traces" / "failed-test.zip").write_bytes(b"trace")
+        return {"success": True}
+
+    monkeypatch.setattr(runner, "_run_chunk", run)
+    runner.run_assigned_tests(["test.py::test_a"], repo="repo", sha="a" * 40, playwright_dir=str(output))
+    assert list(_members(runner.pack_playwright(str(output), 100_000)).values()) == [b"trace"]
+
+
+def test_framework_artifacts_do_not_follow_symlinks_or_collect_shared_snapshots(runner, tmp_path, monkeypatch, capsys):
+    snapshot = tmp_path / "work" / "chunks" / "chunk1" / "repo" / ("a" * 40)
+    traces = snapshot / "outputs" / "traces"
+    traces.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "other.zip").write_bytes(b"outside")
+    output = tmp_path / "playwright"
+    monkeypatch.setattr(runner, "resolve_code", lambda *_: snapshot)
+
+    def run(*args, **kwargs):
+        (traces / "link.zip").symlink_to(outside / "other.zip")
+        (traces / "linked-dir").symlink_to(outside, target_is_directory=True)
+        (traces / "hardlink.zip").hardlink_to(outside / "other.zip")
+        return {"success": True}
+
+    monkeypatch.setattr(runner, "_run_chunk", run)
+    runner.run_assigned_tests(["test.py::test_a"], repo="repo", sha="a" * 40, playwright_dir=str(output))
+    assert runner.pack_playwright(str(output), 100_000) is None
+
+    shared = tmp_path / "code-root" / "repo" / ("a" * 40)
+    (shared / "outputs" / "traces").mkdir(parents=True)
+    monkeypatch.setattr(runner, "resolve_code", lambda *_: shared)
+
+    def run_shared(*args, **kwargs):
+        (shared / "outputs" / "traces" / "other.zip").write_bytes(b"shared")
+        return {"success": True}
+
+    monkeypatch.setattr(runner, "_run_chunk", run_shared)
+    runner.run_assigned_tests(["test.py::test_a"], repo="repo", sha="a" * 40, playwright_dir=str(output))
+    assert runner.pack_playwright(str(output), 100_000) is None
+    assert "Skipping framework artifacts from a shared snapshot" in capsys.readouterr().out
+
+
+def test_framework_artifacts_never_use_a_symlinked_runner_output_directory(runner, tmp_path, monkeypatch, capsys):
+    snapshot = tmp_path / "work" / "chunks" / "chunk1" / "repo" / ("a" * 40)
+    (snapshot / "outputs" / "traces").mkdir(parents=True)
+    output = tmp_path / "playwright"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "trace.zip").write_bytes(b"outside")
+    monkeypatch.setattr(runner, "resolve_code", lambda *_: snapshot)
+
+    def run(*args, **kwargs):
+        output.rmdir()
+        output.symlink_to(outside, target_is_directory=True)
+        (snapshot / "outputs" / "traces" / "test.zip").write_bytes(b"trace")
+        return {"success": True}
+
+    monkeypatch.setattr(runner, "_run_chunk", run)
+    runner.run_assigned_tests(["test.py::test_a"], repo="repo", sha="a" * 40, playwright_dir=str(output))
+    assert runner.pack_playwright(str(output), 100_000) is None
+    assert sorted(p.name for p in outside.iterdir()) == ["trace.zip"]
+    assert "Grid artifact output directory is a symlink" in capsys.readouterr().out
+
+
+def test_oversized_framework_artifacts_are_reported_without_failing_the_test_chunk(runner, tmp_path, monkeypatch,
+                                                                                   capsys):
+    snapshot = tmp_path / "work" / "chunks" / "chunk1" / "repo" / ("a" * 40)
+    (snapshot / "outputs" / "traces").mkdir(parents=True)
+    output = tmp_path / "playwright"
+    monkeypatch.setattr(runner, "resolve_code", lambda *_: snapshot)
+    monkeypatch.setattr(runner, "FRAMEWORK_ARTIFACT_MAX_BYTES", 3)
+
+    def run(*args, **kwargs):
+        (snapshot / "outputs" / "traces" / "large.zip").write_bytes(b"large")
+        return {"success": True}
+
+    monkeypatch.setattr(runner, "_run_chunk", run)
+    assert runner.run_assigned_tests(["test.py::test_a"], repo="repo", sha="a" * 40,
+                                     playwright_dir=str(output)) == [{"success": True}]
+    assert runner.pack_playwright(str(output), 100_000) is None
+    assert "framework artifacts exceed the collection limit" in capsys.readouterr().out

@@ -160,6 +160,38 @@ def test_runner_loop_submits_first_then_uploads_allure(runner, coordinator, tmp_
     assert "secret-token-value" not in capsys.readouterr().out
 
 
+def test_runner_uploads_framework_traces_and_videos_after_the_test_snapshot_is_removed(
+    runner, coordinator, tmp_path, keep_sigterm_handler
+):
+    files = {
+        "tests/test_framework.py": b'''from pathlib import Path
+
+def test_writes_artifacts():
+    traces = Path("outputs/traces")
+    videos = Path("outputs/videos")
+    traces.mkdir(parents=True)
+    videos.mkdir(parents=True)
+    (traces / "test_name.zip").write_bytes(b"trace")
+    (videos / "test_name.webm").write_bytes(b"video")
+''',
+    }
+    test_id = "tests/test_framework.py::test_writes_artifacts"
+    coordinator.serve_code(REPO, SHA, make_tar(tmp_path / "s.tgz", files))
+    coordinator.leases.append(_lease("run1-chromium-000", tests=[test_id]))
+
+    runner.poll_and_execute()
+
+    assert [event[0] for event in coordinator.events] == ["submit", "allure", "playwright"]
+    _, chunk_id, body = coordinator.events[2]
+    assert chunk_id == "run1-chromium-000"
+    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
+        members = {member.name: tar.extractfile(member).read() for member in tar.getmembers() if member.isfile()}
+    assert sorted(members.values()) == [b"trace", b"video"]
+    assert any(name.endswith("/trace.zip") for name in members)
+    assert any(name.endswith(".webm") for name in members)
+    assert list((tmp_path / "work" / "chunks").iterdir()) == []
+
+
 def test_runner_loop_survives_unavailable_code_and_never_uploads_for_it(runner, coordinator, tmp_path,
                                                                         keep_sigterm_handler):
     other_sha = "b" * 40

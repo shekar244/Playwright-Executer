@@ -7,12 +7,14 @@ import os
 import re
 import signal
 import socket
+import stat
 import sys
 import tarfile
 import tempfile
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import quote
 
@@ -45,6 +47,8 @@ TEST_DATA_MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 GRID_TEST_DATA_PATH = Path("/tmp/grid_test_data")
 ALLURE_UPLOAD_BACKOFF = (2, 5)  # seconds slept between the upload attempts
 PLAYWRIGHT_UPLOAD_BACKOFF = (2, 5)
+FRAMEWORK_ARTIFACT_MAX_BYTES = 1024 * 1024 * 1024
+FRAMEWORK_ARTIFACT_MAX_FILES = 20_000
 _ATTACHMENT_RE = re.compile(r"-attachment(\..*)?$")
 _live = None  # live_view.LiveView while this pod serves a live view (GRID_LIVE_VIEW=1), else None
 _live_registered = False
@@ -331,6 +335,108 @@ def _run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args=None,
                          outcome.stdout, outcome.stderr)
 
 
+def _private_snapshot(cwd: Path) -> bool:
+    try:
+        parts = Path(cwd).resolve().relative_to((_work_dir() / code_download.CHUNKS_DIR).resolve()).parts
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return len(parts) == 3
+
+
+def _framework_artifacts(cwd: Path):
+    """Open regular artifacts from the framework's snapshot directories without following links."""
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        root_fd = os.open(cwd, directory_flags)
+        stack.callback(os.close, root_fd)
+        try:
+            outputs_fd = os.open("outputs", directory_flags, dir_fd=root_fd)
+        except FileNotFoundError:
+            outputs_fd = None
+        if outputs_fd is not None:
+            stack.callback(os.close, outputs_fd)
+        locations = [("trace", root_fd, "traces", "traces", {".zip"})]
+        if outputs_fd is not None:
+            locations.extend((("trace", outputs_fd, "traces", "outputs/traces", {".zip"}),
+                              ("video", outputs_fd, "videos", "outputs/videos", {".webm", ".mp4"})))
+        for kind, base_fd, dirname, relative_dir, extensions in locations:
+            try:
+                directory_fd = os.open(dirname, directory_flags, dir_fd=base_fd)
+            except FileNotFoundError:
+                continue
+            with ExitStack() as directory:
+                directory.callback(os.close, directory_fd)
+
+                def raise_walk_error(error):
+                    raise error
+
+                for parent, _, names, parent_fd in os.fwalk(
+                    ".", dir_fd=directory_fd, follow_symlinks=False, onerror=raise_walk_error
+                ):
+                    for name in sorted(names):
+                        if Path(name).suffix.lower() not in extensions:
+                            continue
+                        metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                            continue
+                        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                        with os.fdopen(fd, "rb") as source:
+                            metadata = os.fstat(source.fileno())
+                            if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+                                yield kind, os.path.join(relative_dir, parent, name), metadata, source
+
+
+def _artifact_fingerprint(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
+    return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns
+
+
+def _framework_artifact_baseline(cwd: Path) -> dict:
+    baseline = {}
+    for kind, name, metadata, _ in _framework_artifacts(cwd):
+        baseline[(kind, name)] = _artifact_fingerprint(metadata)
+        if len(baseline) > FRAMEWORK_ARTIFACT_MAX_FILES:
+            raise ValueError("too many framework artifacts")
+    return baseline
+
+
+def _collect_framework_artifacts(cwd: Path, output: str, baseline: dict) -> None:
+    if Path(output).is_symlink():
+        raise ValueError("Grid artifact output directory is a symlink")
+    Path(output).mkdir(parents=True, exist_ok=True)
+    target_root = Path(tempfile.mkdtemp(prefix="framework-", dir=output))
+    count = total = 0
+    for kind, name, metadata, source in _framework_artifacts(cwd):
+        if baseline.get((kind, name)) == _artifact_fingerprint(metadata):
+            continue
+        count += 1
+        if count > FRAMEWORK_ARTIFACT_MAX_FILES or metadata.st_size > FRAMEWORK_ARTIFACT_MAX_BYTES - total:
+            raise ValueError("framework artifacts exceed the collection limit")
+        key = hashlib.sha256(os.fsencode(kind + "/" + name)).hexdigest()
+        label = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).stem).strip(".")[:80] or "artifact"
+        target_dir = target_root / f"{label}-{key}"
+        target_dir.mkdir()
+        filename = "trace.zip" if kind == "trace" else "video" + Path(name).suffix.lower()
+        target = target_dir / filename
+        created = False
+        try:
+            with target.open("xb") as destination:
+                created = True
+                while True:
+                    block = source.read(min(1024 * 1024, FRAMEWORK_ARTIFACT_MAX_BYTES - total + 1))
+                    if not block:
+                        break
+                    total += len(block)
+                    if total > FRAMEWORK_ARTIFACT_MAX_BYTES:
+                        raise ValueError("framework artifacts exceed the collection limit")
+                    destination.write(block)
+        except (OSError, ValueError):
+            if created:
+                target.unlink(missing_ok=True)
+            raise
+    if count:
+        _log(f"Collected {count} framework trace/video file(s) from the chunk snapshot.")
+
+
 def run_assigned_tests(tests: list[str], environment: str = "", repo: str | None = None,
                        sha: str | None = None, allure_dir: str | None = None, pytest_args=None,
                        test_data_chunk_id: str | None = None,
@@ -345,6 +451,7 @@ def run_assigned_tests(tests: list[str], environment: str = "", repo: str | None
     """
     snapshot = bool(repo or sha)
     cwd = None
+    framework_baseline = None
     _reset_test_data_dir()
     if test_data_chunk_id:
         error = prepare_test_data(test_data_chunk_id, lease_token)
@@ -361,7 +468,23 @@ def run_assigned_tests(tests: list[str], environment: str = "", repo: str | None
                 os.makedirs(allure_dir, exist_ok=True)
             if playwright_dir:
                 os.makedirs(playwright_dir, exist_ok=True)
-        return [_run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args, playwright_dir, cancelled)]
+                if _private_snapshot(cwd):
+                    try:
+                        framework_baseline = _framework_artifact_baseline(cwd)
+                    except (OSError, ValueError) as exc:
+                        detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                        _log(f"Could not inspect framework artifact directories: {detail}")
+                else:
+                    _log("Skipping framework artifacts from a shared snapshot; use a private downloaded snapshot.")
+        result = _run_chunk(tests, environment, snapshot, cwd, allure_dir, pytest_args, playwright_dir, cancelled)
+        if (framework_baseline is not None and cwd is not None and playwright_dir is not None
+                and not (cancelled and cancelled.is_set())):
+            try:
+                _collect_framework_artifacts(cwd, playwright_dir, framework_baseline)
+            except (OSError, ValueError) as exc:
+                detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                _log(f"Could not collect framework artifacts: {detail}")
+        return [result]
     finally:
         if cwd is not None:
             code_download.discard_snapshot(cwd, _work_dir())  # never reused; a volume path is left alone
@@ -465,6 +588,9 @@ def publish_allure(chunk_id: str, allure_dir: str, lease_token: str | None = Non
 
 def _playwright_artifact_paths(directory: str) -> list[Path]:
     root = Path(directory)
+    if root.is_symlink():
+        _log("Ignoring symlinked Playwright output directory.")
+        return []
     if not root.is_dir():
         return []
     found = []
