@@ -57,6 +57,14 @@ Grid cancellation requires updated coordinator and runner images for every brows
 An active runner stops its pytest/browser process group on the next heartbeat (every 5 seconds) and exits cleanly;
 pod removal follows the Job's retention/TTL. No pod-delete RBAC permission or database migration is needed.
 
+Scheduler test-result tables can recover missing runner outcomes from raw Allure archives on the coordinator PVC
+(`allure-result-fallback` capability). Roll out updated **coordinator and Amplify images**; a local Docker deployment
+does not update OpenShift. Existing runners that upload Allure need no change for this fallback. No new table,
+migration or PVC is required, and `test_queue.results` remains unchanged: recovery happens on run-detail reads.
+Older runs can recover while their raw archives remain; an HTML report or selected test ids alone cannot establish
+individual pass/fail statuses. Emails and hooks wait up to 15 minutes for late uploads, then show missing results
+as **Not recorded**. See [the Scheduler result-source rules](../docs/distributed_playwright_implementation.md#grid-scheduler).
+
 ---
 
 ## Deployment (Step by Step)

@@ -77,6 +77,20 @@ def test_settled_never_raises(junk):
     assert grid_data._settled(junk if isinstance(junk, dict) else {"status": junk}, now=T0) is False
 
 
+@pytest.mark.parametrize("changes, pending", [
+    ({}, True),
+    ({"updated_at": iso(T0 - grid_data.ALLURE_GRACE_SECONDS)}, False),
+    ({"updated_at": iso(T0 + 100)}, False),
+    ({"updated_at": "invalid"}, False),
+    ({"test_results_pending": "true"}, False),
+    ({"test_results_pending": False}, False),
+    ({"status": "cancelled"}, False),
+])
+def test_waiting_for_fallback_results_is_explicit_and_bounded(changes, pending):
+    waiting = {**chunk(T0 - 10), "test_results_pending": True, **changes}
+    assert grid_data.test_results_pending(run([waiting, None, "invalid"]), now=T0) is pending
+
+
 # ── the cache ─────────────────────────────────────────────────────────────────
 
 def test_a_run_that_gains_its_allure_results_after_completing_is_not_stuck_without_them(coordinator, clock):

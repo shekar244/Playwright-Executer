@@ -191,6 +191,31 @@ def test_email_result_tables_are_bounded_independently_of_unique_test_names(monk
     assert result_table.count(">Passed</td>") == email.MAX_EMAIL_TEST_CASES
 
 
+def test_email_tables_show_allure_fallbacks_and_keep_unreported_browser_rows(monkeypatch):
+    message_config(monkeypatch)
+    nodeid = "tests/a.py::test_a"
+    message = email.completion_message(
+        {"name": "Smoke"}, {"outcome": "failed"},
+        {"environment": "SIT", "chunk_details": [
+            {"browser": "chromium", "tests": [nodeid], "results": [{
+                "test_results_source": "allure",
+                "test_results": [{"nodeid": "tests.a#<script>test_a</script>",
+                                  "outcome": "failed", "duration": 1.25}],
+            }]},
+            {"browser": "firefox", "tests": [nodeid], "results": []},
+        ]}, [], copy_only=True,
+    )
+
+    plain = message.get_body(preferencelist=("plain",)).get_content()
+    html = email.clipboard_html(message)
+    assert "Test case results (2)" in plain
+    assert "tests.a#<script>test_a</script> | SIT | chromium | Failed | 1.250s" in plain
+    assert f"{nodeid} | SIT | firefox | Not recorded | Not recorded" in plain
+    assert email.ALLURE_RESULT_NOTE in plain and email.ALLURE_RESULT_NOTE in html
+    assert "<script>" not in html and "&lt;script&gt;test_a&lt;/script&gt;" in html
+    assert "background:#fef2f2; color:#b91c1c;" in html
+
+
 @pytest.mark.parametrize("duration, expected", [
     (1.234, "1.234s"), (0, "0.000s"), (None, "Not recorded"), (-1, "Not recorded"),
     (True, "Not recorded"), ("1.2", "Not recorded"), (float("nan"), "Not recorded"),

@@ -20,7 +20,7 @@ import tempfile
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
-from typing import BinaryIO, Iterator, Optional, Tuple
+from typing import BinaryIO, Callable, Iterator, Optional, Tuple
 
 MAX_EXTENSION_BYTES = 64 * 1024  # largest GNU long-name/link or PAX header payload accepted
 MAX_EXTENSION_CHAIN = 8          # legitimate archives chain at most ~3 (pax global, pax, long name, ...)
@@ -98,13 +98,17 @@ def open_tar_gz(archive: Path, max_members: int, max_bytes: int) -> Iterator[tar
             yield tar
 
 
-def walk_tar(archive: Path, max_members: int, max_bytes: int, dest: Optional[Path] = None) -> Tuple[int, int]:
+def walk_tar(archive: Path, max_members: int, max_bytes: int, dest: Optional[Path] = None, *,
+             visit: Optional[Callable[[tarfile.TarFile, tarfile.TarInfo], None]] = None) -> Tuple[int, int]:
     """Vet every member of a .tar.gz, and extract it into dest when given. Raises ValueError.
 
     Only regular files and directories pass: absolute paths, ".." segments, links, devices and
     fifos are refused, and member count / declared unpacked bytes are capped as the headers
     stream by, so a decompression bomb is stopped before its data is expanded.
+    Instead of extracting, visit may read each vetted regular file from the streaming archive.
     """
+    if dest is not None and visit is not None:
+        raise ValueError("An archive cannot be extracted and visited together")
     members = total = 0
     try:
         with open_tar_gz(archive, max_members, max_bytes) as tar:
@@ -126,6 +130,8 @@ def walk_tar(archive: Path, max_members: int, max_bytes: int, dest: Optional[Pat
                 if dest is not None and name not in ("", "."):
                     member.name = name
                     tar.extract(member, dest, filter="data")
+                elif visit is not None and member.isfile():
+                    visit(tar, member)
     except (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile, RecursionError):
         raise ValueError("Archive is corrupt, not a tar.gz, or has a disallowed member") from None
     return members, total

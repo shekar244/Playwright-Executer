@@ -699,7 +699,7 @@ A run can carry the code it tests and yields one Allure 3 report. The coordinato
 | `PUT /chunks/{chunk_id}/allure` | Raw tar.gz. 404 unknown chunk, 409 not completed, 400 unsafe/corrupt archive, 413 over `MAX_ALLURE_BYTES`; overwriting (retry) is allowed. |
 | `GET /runs/{run_id}/report/info` | Cheap, never generates: `available`, `chunks_with_allure`, `chunks_total`, `cached`. |
 | `GET /runs/{run_id}/report` | `text/html`, `ETag`, `Cache-Control: no-store`, 304 on `If-None-Match`. 404 no Allure data, 503 CLI missing (or busy, with `Retry-After: 5`), 502 generation failed, 504 timeout. |
-| `GET /runs`, `/runs/{id}` | Runs carry `repo`/`sha`; `chunk_details[*].has_allure` says whether a chunk's archive exists. A run's `status` is `queued`, `running`, `completed` or `cancelled`; `chunks` counts `pending`, `running`, `completed` and `cancelled`. |
+| `GET /runs`, `/runs/{id}` | Runs carry `repo`/`sha`; `chunk_details[*].has_allure` says whether a chunk's archive exists. Detail responses recover missing per-test outcomes from raw Allure archives (`allure-result-fallback` capability), marking the result batch `test_results_source:allure`. `chunk_details[*].test_results_pending` identifies completed chunks awaiting that upload. A run's `status` is `queued`, `running`, `completed` or `cancelled`; `chunks` counts `pending`, `running`, `completed` and `cancelled`. |
 | `POST /runs/{run_id}/cancel` | **Full token only** (a pod cannot cancel). Every `pending` or `running` chunk of the run becomes `cancelled`; finished chunks keep their results, so a partly done run ends as `cancelled` with its counts. Answers `cancelled_chunks`, `shutdown_requested`, and the run summary. 404 unknown run. Idempotent: a finished or already cancelled run is unchanged. A cancelled chunk is never leased again (KEDA's pending count drops). Active runners receive their cancelled chunk id on their next heartbeat (every 5 seconds), kill the entire pytest process group including xdist processes and browsers, and exit cleanly without leasing another run or uploading cancelled results/artifacts. Heartbeat cancellation is limited to the pod's currently assigned cancelled chunk; a stale response cannot stop a different chunk. Late submissions remain refused with **403** `This chunk's run was cancelled`, before the lease-token check; legacy runners still drop these results and carry on. |
 | `POST /runners/{runner_id}/heartbeat` | **Pod token.** Keeps the runner alive and returns `{"status": "ok"}`. Adds `cancelled_chunk` only when that busy runner's assigned chunk is cancelled. An updated runner stops that chunk and exits; unknown, idle, completed and unrelated assignments receive no shutdown request. |
 | `DELETE /runs/{run_id}` | **Full token only**. Permanently deletes the run and its chunks, clears runner assignments for it, and removes that run's raw Allure and cached report directories. Amplify exposes this as an admin-only dashboard action; local runs remove only the selected entry from that admin's history. |
@@ -773,7 +773,8 @@ or both trigger sources:
   are still settling, the answer has `report_status:pending` and `Retry-After:5`; once ready it includes the direct
   anonymous HTML `report_url`, `report_download_url` and `report_expires_at`, created through the same bounded public
   share capability used by Dashboard and completion emails.
-  Responses also include `email_status:pending` while the execution is queued or running. Once terminal,
+  Responses also include `email_status:pending` while the execution is queued or running, or while missing
+  per-test results await an Allure upload within the 15-minute artifact grace period. Once ready,
   `email_status:ready` includes `email: {subject, body, html, warning}` using the same composer and portable
   embedded-logo HTML as **Copy email**. This works for successful and failed executions even when SMTP or the
   schedule's email notification is disabled. The HTML includes one test-result table without a duplicate test-case list.
@@ -804,11 +805,28 @@ plain-text alternative keeps the message readable in clients that do not render 
 are shown only to the schedule owner. Test lists are bounded for email size, with the full names remaining available in
 the linked report.
 One **Test case results** table shows each test's name, run environment, browser,
-pass/fail/skip/error status and duration in seconds (three decimal places). Rows come directly from the Grid runner's
-reported pytest results stored by the coordinator, not from parsing the rendered Allure report. The runner's results
-plugin adds each test's setup, call and teardown durations. Missing or invalid durations show **Not recorded**, not zero.
+pass/fail/skip/error status and duration in seconds (three decimal places). The primary source is the Grid runner's
+reported pytest results stored by the coordinator. For a completed chunk with no recorded individual outcomes,
+the coordinator falls back to its uploaded raw Allure `*-result.json` files, not the rendered HTML report.
+Existing runner outcomes always take precedence. Allure fallback names use `fullName` (or `name` when absent),
+including a differing display name to distinguish parameterized cases; the latest attempt for each Allure
+`historyId` is used. Allure `broken` maps to a pytest-style error. The runner's results plugin adds setup, call
+and teardown durations; fallback durations instead use Allure's `stop - start` timestamps, converted from
+milliseconds to seconds. A note in both email formats identifies recovered Allure results.
+Missing or invalid durations show **Not recorded**, not zero.
 The same test on different browsers has separate rows, so a passing browser does not hide
-a failing one. Missing per-test outcomes are shown as **Not recorded**, never inferred from the run's totals.
+a failing one. Chunks with no usable results still list their selected test ids as **Not recorded**, never
+inferring individual statuses from the run's totals, even when other chunks have results.
+The fallback is generated when run detail is read, so it also works for older runs whose raw Allure archives
+remain on the coordinator PVC; it does not backfill or overwrite PostgreSQL `test_queue.results` or its totals.
+No new database table or migration is needed. A rendered report without its raw archives is insufficient.
+Archives use the same path/type/member/expanded-size checks as report extraction; result JSON is limited to
+1 MiB per file. Invalid records are logged and skipped, unsafe archives supply no fallback, and parsed results
+are cached for eight archive revisions, refreshed after a replacement upload.
+Deploy the updated coordinator and Amplify images for fallback and upload waiting; existing runners that already
+upload Allure need no change for this recovery path. SMTP and hook emails wait up to the 15-minute artifact
+grace period when the coordinator says a completed chunk still awaits fallback data, even without public report
+links. After that, missing results remain **Not recorded**. Already sent emails are not retroactively changed.
 The result table is limited to 200 rows with an explicit count and report link for the complete results.
 Passed status cells are green, failed/broken/error cells red, and skipped cells yellow. Column widths, borders,
 wrapping and colors are inline so long test names do not squeeze other columns into vertical text in HTML pastes.

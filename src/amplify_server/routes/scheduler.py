@@ -163,8 +163,11 @@ def _hook_execution_response(execution_id: str, state: dict, reused: bool | None
         try:
             response["email"] = scheduler.execution_email_content(
                 execution_id, state["user_id"], public_url=_hook_public_url(), report_links=links,
+                wait_for_results=True,
             )
             response["email_status"] = "ready"
+        except scheduler.SchedulerEmailPending:
+            retry_after = 5
         except KeyError:
             response["email_status"] = "unavailable"
             response["email_error"] = "The schedule or execution is no longer available."

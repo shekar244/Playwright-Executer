@@ -20,6 +20,7 @@ from .db import (
 )
 from .leasing import lease_next_chunk, release_chunk_row, require_lease_token
 from .pytest_args import selected_environment
+from .result_fallback import chunk_results, has_test_outcomes
 from .schemas import (
     RunRequest, TestChunk, TestResultSubmission, require_full_token,
     require_token as require_pod_or_full_token, validate_browser,
@@ -202,25 +203,30 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
         .all()
     )
     with_allure = {name for name, _path, _st in store.list_allure(run_id)}
+    details = []
+    for c in chunks:
+        has_allure = artifacts.safe_name(c.chunk_id) in with_allure
+        results = _strip_logs(c.results)
+        if c.status == "completed" and has_allure:
+            results = chunk_results(store, run_id, c.chunk_id, results)
+        details.append({
+            "chunk_id": c.chunk_id,
+            "browser": c.browser,
+            "status": c.status,
+            "tests": c.tests,
+            "assigned_runner": c.assigned_runner,
+            "passed": c.tests_passed,
+            "failed": c.tests_failed,
+            "skipped": c.tests_skipped,
+            "updated_at": _iso(c.updated_at),
+            "results": results,
+            "test_results_pending": c.status == "completed" and not has_allure and not has_test_outcomes(results),
+            "has_allure": has_allure,
+            "playwright": store.playwright_summary(run_id, c.chunk_id),
+        })
     return {
         **summarize_runs(db, [run])[0],
-        "chunk_details": [
-            {
-                "chunk_id": c.chunk_id,
-                "browser": c.browser,
-                "status": c.status,
-                "tests": c.tests,
-                "assigned_runner": c.assigned_runner,
-                "passed": c.tests_passed,
-                "failed": c.tests_failed,
-                "skipped": c.tests_skipped,
-                "updated_at": _iso(c.updated_at),
-                "results": _strip_logs(c.results),
-                "has_allure": artifacts.safe_name(c.chunk_id) in with_allure,
-                "playwright": store.playwright_summary(run_id, c.chunk_id),
-            }
-            for c in chunks
-        ],
+        "chunk_details": details,
     }
 
 

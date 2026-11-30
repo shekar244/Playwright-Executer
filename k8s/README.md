@@ -75,6 +75,13 @@ Grid cancellation requires updated coordinator and runner images for every brows
 An active runner stops its pytest/browser process group on the next heartbeat (every 5 seconds) and exits cleanly;
 pod removal follows the Job's retention/TTL. No pod-delete RBAC permission or database migration is needed.
 
+Scheduler result tables fall back to raw Allure archives for completed chunks without runner-reported individual
+outcomes (`allure-result-fallback`). Deploy updated coordinator and Amplify images; runners that already upload
+Allure do not need an update for this recovery path. No new table, migration or PVC is required: `test_queue.results`
+is not rewritten. Existing runs can recover while raw archives remain, and emails/hooks wait up to 15 minutes for
+late uploads before showing missing results as **Not recorded**. Selected ids or a rendered HTML report alone
+cannot establish pass/fail statuses; see [the Scheduler result-source rules](../docs/distributed_playwright_implementation.md#grid-scheduler).
+
 Use `k8s/deploy-grid.sh` to build/push the coordinator and runner images and apply these manifests when a registry and namespace are configured.
 
 The first account to register becomes the admin. To promote another user later (they must have registered first):

@@ -17,6 +17,10 @@ from amplify_server.server_secrets import load_smtp_config
 
 EMAIL = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
 MAX_EMAIL_TEST_CASES = 200
+ALLURE_RESULT_NOTE = (
+    "Some test results were recovered from uploaded Allure data. "
+    "Their durations use Allure start/stop times."
+)
 
 
 class SchedulerEmailError(RuntimeError):
@@ -53,11 +57,8 @@ def _run_context(run: dict) -> tuple[str, list[str], list[dict], int]:
 
     for chunk in pc.dicts(run.get("chunk_details")):
         browser = _display_text(chunk.get("browser"), 60)
-        if not isinstance(chunk.get("results"), list):
-            continue
+        chunk_results = []
         for result in pc.dicts(chunk.get("results")):
-            if not isinstance(result.get("test_results"), list):
-                continue
             for test in pc.dicts(result.get("test_results")):
                 name = _display_text(test.get("nodeid"), 500)
                 if name:
@@ -67,9 +68,18 @@ def _run_context(run: dict) -> tuple[str, list[str], list[dict], int]:
                         "cancelled": "Cancelled",
                     }.get(_display_text(test.get("outcome"), 40).lower(), "Not recorded")
                     duration = pc.duration(test.get("duration"))
-                    results.append({"name": name, "environment": environment or "Not recorded",
-                                    "browser": browser or "Not recorded", "status": status,
-                                    "duration": f"{duration:.3f}s" if duration is not None else "Not recorded"})
+                    chunk_results.append({"name": name, "environment": environment or "Not recorded",
+                                          "browser": browser or "Not recorded", "status": status,
+                                          "duration": f"{duration:.3f}s" if duration is not None else "Not recorded",
+                                          "source": "allure" if result.get("test_results_source") == "allure" else "pytest"})
+        if not chunk_results:
+            names = dict.fromkeys(_display_text(selected, 500) for selected in pc.texts(chunk.get("tests")))
+            chunk_results = [
+                {"name": name, "environment": environment or "Not recorded",
+                 "browser": browser or "Not recorded", "status": "Not recorded", "duration": "Not recorded"}
+                for name in names if name
+            ]
+        results.extend(chunk_results)
     if not results:
         names = dict.fromkeys(_display_text(selected, 500) for selected in pc.texts(run.get("tests")))
         results = [{"name": name, "environment": environment or "Not recorded",
@@ -189,6 +199,11 @@ def _completion_html(job: dict, execution: dict, run: dict, report_name: str, ou
         <tbody>{result_rows or f'<tr><td colspan="{len(columns)}" style="padding:12px; color:#64748b; font:12px Arial, sans-serif;">No per-test results were returned by this run.</td></tr>'}</tbody>
       </table>
     """
+    if any(test.get("source") == "allure" for test in test_results):
+        result_section += (
+            '<p style="color:#64748b; font:12px Arial, sans-serif; line-height:1.4;">'
+            f'{e(ALLURE_RESULT_NOTE)}</p>'
+        )
 
     metrics = "".join(
         f"""
@@ -424,6 +439,8 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
         )
     if not test_results:
         lines.append("No per-test results were returned by this run.")
+    if any(test.get("source") == "allure" for test in test_results):
+        lines.extend(["", ALLURE_RESULT_NOTE])
     if execution.get("error"):
         lines.extend(["", f"Error: {execution['error']}"])
     if execution.get("report_url"):

@@ -32,7 +32,7 @@ def test_config_lists_the_features_clients_can_probe(coordinator):
     features = coordinator.get_config()["features"]
     assert features == ["code-delivery", "allure-reports", "allure-history", "lease-tokens", "pod-token",
                         "live-view", "pytest-args", "delete-runs", "test-data-delivery", "playwright-artifacts",
-                        "cancel-running", "live-logs", "report-environment"]
+                        "cancel-running", "live-logs", "report-environment", "allure-result-fallback"]
     assert isinstance(features, list) and all(isinstance(f, str) for f in features)
 
 

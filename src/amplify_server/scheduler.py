@@ -34,6 +34,10 @@ class SchedulerValidationError(ValueError):
     """A schedule or external trigger input is invalid."""
 
 
+class SchedulerEmailPending(SchedulerEmailError):
+    """A completed run is still uploading the per-test results needed for its email."""
+
+
 class SchedulerReportError(RuntimeError):
     """A completed hook's Grid report is not ready or could not be shared."""
 
@@ -406,7 +410,8 @@ def failed_email_content(execution_id: str, user_id: int) -> dict:
 
 
 def execution_email_content(execution_id: str, user_id: int, *, failed_only: bool = False,
-                            public_url: str | None = None, report_links: dict | None = None) -> dict:
+                            public_url: str | None = None, report_links: dict | None = None,
+                            wait_for_results: bool = False) -> dict:
     """Compose the same portable HTML for Copy email and an authenticated pipeline."""
     conn = get_db_connection()
     try:
@@ -434,6 +439,8 @@ def execution_email_content(execution_id: str, user_id: int, *, failed_only: boo
         detail, error = grid_data.get_run(execution["run_id"])
         if not isinstance(detail, dict):
             raise SchedulerEmailError(f"Could not load the Grid run: {error or 'invalid response'}")
+        if wait_for_results and grid_data.test_results_pending(detail):
+            raise SchedulerEmailPending("Waiting for the runner's uploaded test results.")
         if public_url is None:
             from amplify_server.server_secrets import load_smtp_config
             public_url = str(load_smtp_config().get("public_url") or "").rstrip("/")
@@ -774,8 +781,10 @@ class SchedulerEngine:
             status = "failed" if detail.get("status") == "cancelled" or outcome == "failed" else "completed"
             job = _raw_job(row["job_id"])
             notification_status = self._notification_state(job, status, detail)
-            if notification_status == "pending" and _shared_report_urls_enabled() \
-                    and not _has_report_results(detail):
+            if notification_status == "pending" and (
+                grid_data.test_results_pending(detail)
+                or (_shared_report_urls_enabled() and not _has_report_results(detail))
+            ):
                 notification_status = "waiting_report"
             completed = _utc_now().isoformat()
             conn = get_db_connection()
@@ -813,20 +822,19 @@ class SchedulerEngine:
         claimed = []
         for row in rows:
             if row["notification_status"] == "waiting_report":
-                if not _shared_report_urls_enabled():
-                    pass
-                else:
-                    from amplify_server import grid_data
-                    detail, _error = grid_data.get_run(row["run_id"]) if row["run_id"] else (None, None)
-                    if isinstance(detail, dict) and not _has_report_results(detail):
-                        try:
-                            finished_at = datetime.fromisoformat(str(row["finished_at"]).replace("Z", "+00:00"))
-                            if finished_at.tzinfo is None:
-                                finished_at = finished_at.replace(tzinfo=_UTC)
-                        except (TypeError, ValueError):
-                            finished_at = _utc_now()
-                        if (_utc_now() - finished_at).total_seconds() < grid_data.ALLURE_GRACE_SECONDS + 60:
-                            continue
+                from amplify_server import grid_data
+                detail, _error = grid_data.get_run(row["run_id"]) if row["run_id"] else (None, None)
+                if isinstance(detail, dict) and grid_data.test_results_pending(detail):
+                    continue
+                if _shared_report_urls_enabled() and isinstance(detail, dict) and not _has_report_results(detail):
+                    try:
+                        finished_at = datetime.fromisoformat(str(row["finished_at"]).replace("Z", "+00:00"))
+                        if finished_at.tzinfo is None:
+                            finished_at = finished_at.replace(tzinfo=_UTC)
+                    except (TypeError, ValueError):
+                        finished_at = _utc_now()
+                    if (_utc_now() - finished_at).total_seconds() < grid_data.ALLURE_GRACE_SECONDS + 60:
+                        continue
             conn = get_db_connection()
             changed = conn.execute(
                 """UPDATE scheduler_executions

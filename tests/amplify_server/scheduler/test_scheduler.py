@@ -322,7 +322,8 @@ def test_an_idempotent_replay_reports_the_existing_execution_state(app, admin, m
     }
 
 
-def test_completed_hooks_return_the_copy_email_content_with_results_without_requiring_smtp(app, user, monkeypatch):
+@pytest.mark.parametrize("source", ["pytest", "allure"])
+def test_completed_hooks_return_the_copy_email_content_with_results_without_requiring_smtp(app, user, monkeypatch, source):
     created = create(user).get_json()
     token = created["hook_token"]
     owner_id = User.get_by_username("plain").id
@@ -332,7 +333,7 @@ def test_completed_hooks_return_the_copy_email_content_with_results_without_requ
     monkeypatch.setattr("amplify_server.server_secrets.load_smtp_config",
                         lambda: {"public_url": "https://example.test"})
     run = {"status": "completed", "environment": "SIT", "passed": 1, "failed": 1, "chunks": {},
-           "chunk_details": [{"browser": "chromium", "results": [{"test_results": [
+           "chunk_details": [{"browser": "chromium", "results": [{"test_results_source": source, "test_results": [
                {"nodeid": "tests/a.py::test_pass", "outcome": "passed"},
                {"nodeid": "tests/a.py::test_fail", "outcome": "failed"},
            ]}]}]}
@@ -372,6 +373,45 @@ def test_completed_hooks_return_the_copy_email_content_with_results_without_requ
     assert scheduler.failed_email_content(execution_id, owner_id) == copied
     user.post(f"/api/scheduler/jobs/{created['job']['id']}/hook/rotate")
     assert client.get(started.get_json()["status_url"], headers=headers).status_code == 404
+
+
+def test_hook_emails_wait_for_fallback_results_then_return_the_recovered_table(app, user, monkeypatch):
+    token = create(user).get_json()["hook_token"]
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(scheduler, "public_grid_report_links", lambda *args: {})
+    pending = {"status": "completed", "environment": "SIT", "chunk_details": [{
+        "status": "completed", "browser": "chromium", "tests": ["tests/a.py::test_a"],
+        "updated_at": scheduler._utc_now().isoformat(), "test_results_pending": True,
+    }]}
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda _run: (pending, None))
+    client = app.test_client()
+    headers = {"X-Scheduler-Token": token}
+    started = client.post("/api/scheduler/hooks/trigger", json={}, headers=headers).get_json()
+    conn = get_db_connection()
+    conn.execute(
+        """UPDATE scheduler_executions SET status = 'completed', run_id = 'run-allure',
+           run_status = 'completed', outcome = 'passed' WHERE id = ?""",
+        (started["execution_id"],),
+    )
+    conn.commit()
+    conn.close()
+
+    response = client.get(started["status_url"], headers=headers)
+    assert response.get_json()["email_status"] == "pending"
+    assert "email" not in response.get_json() and response.headers["Retry-After"] == "5"
+
+    pending["chunk_details"][0]["updated_at"] = "2000-01-01T00:00:00Z"
+    expired = client.get(started["status_url"], headers=headers).get_json()
+    assert expired["email_status"] == "ready"
+    assert "tests/a.py::test_a | SIT | chromium | Not recorded | Not recorded" in expired["email"]["body"]
+
+    pending["chunk_details"][0].update(test_results_pending=False, results=[{
+        "test_results_source": "allure",
+        "test_results": [{"nodeid": "tests.a#test_a", "outcome": "passed", "duration": 2}],
+    }])
+    ready = client.get(started["status_url"], headers=headers).get_json()
+    assert ready["email_status"] == "ready"
+    assert "tests.a#test_a | SIT | chromium | Passed | 2.000s" in ready["email"]["body"]
 
 
 def test_hook_email_errors_are_explicit_and_failed_launches_still_have_an_email(app, admin, monkeypatch):
@@ -707,7 +747,8 @@ def test_scheduler_email_includes_public_report_links(admin, monkeypatch, tmp_pa
     )
 
 
-def test_completion_waits_briefly_for_allure_before_queuing_email(admin, monkeypatch):
+@pytest.mark.parametrize("shared_urls, pending_results", [(True, False), (False, True), (True, True)])
+def test_completion_waits_briefly_for_allure_before_queuing_email(admin, monkeypatch, shared_urls, pending_results):
     job = create(admin, notifications={
         "email": {"enabled": True, "recipients": ["qa@example.com"], "on": "always"},
     }).get_json()["job"]
@@ -721,19 +762,26 @@ def test_completion_waits_briefly_for_allure_before_queuing_email(admin, monkeyp
     )
     conn.commit()
     conn.close()
-    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda run_id: ({
+    detail = {
         "status": "completed", "outcome": "passed", "chunks": {},
-        "chunk_details": [{"status": "completed", "has_allure": False}], "run_id": run_id,
-    }, None))
-    monkeypatch.setattr(scheduler, "_shared_report_urls_enabled", lambda: True)
+        "chunk_details": [{"status": "completed", "has_allure": False,
+                           "test_results_pending": pending_results,
+                           "updated_at": scheduler._utc_now().isoformat()}], "run_id": "run-wait",
+    }
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda run_id: (detail, None))
+    monkeypatch.setattr(scheduler, "_shared_report_urls_enabled", lambda: shared_urls)
     submitted = []
-    monkeypatch.setattr(scheduler.engine, "_submit_notification", lambda eid: submitted.append(eid))
+    monkeypatch.setattr(scheduler.engine, "_submit_notification", lambda eid, **kwargs: submitted.append(eid))
 
     assert scheduler.engine.poll_completions() == [execution_id]
     item = next(row for row in admin.get("/api/scheduler/executions").get_json()["executions"]
                 if row["id"] == execution_id)
     assert item["status"] == "completed" and item["notification_status"] == "waiting_report"
     assert submitted == []
+    assert scheduler.engine.poll_notifications() == [] and submitted == []
+    detail["chunk_details"][0].update(has_allure=True, test_results_pending=False)
+    assert scheduler.engine.poll_notifications() == [execution_id]
+    assert submitted == [execution_id]
 
 
 def test_email_delivery_failure_is_persisted_separately_from_the_test_result(admin, monkeypatch):

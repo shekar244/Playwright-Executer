@@ -61,6 +61,17 @@ def _settled(detail: dict, now: float | None = None) -> bool:
     return (time.time() if now is None else now) * 1000 - newest > ALLURE_GRACE_SECONDS * 1000
 
 
+def test_results_pending(detail: dict, now: float | None = None) -> bool:
+    """Wait for a legacy runner's Allure upload, but never beyond the artifact grace period."""
+    now_ms = (time.time() if now is None else now) * 1000
+    for chunk in dicts(detail.get("chunk_details")):
+        updated = iso_to_ms(chunk.get("updated_at"))
+        if chunk.get("test_results_pending") is True and chunk.get("status") == "completed" \
+                and updated is not None and 0 <= now_ms - updated < ALLURE_GRACE_SECONDS * 1000:
+            return True
+    return False
+
+
 def get_run(run_id: str) -> tuple[dict | None, str | None]:
     """(run detail, error). Recent and older runs have different bounded cache lifetimes."""
     key = (load_grid_config()["coordinator_url"], run_id)
