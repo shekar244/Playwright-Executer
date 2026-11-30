@@ -45,7 +45,7 @@ def test_the_completion_message_contains_run_status_totals_and_public_link(monke
     assert message["Subject"] == "[Amplify QEA Grid Scheduler] Weekday smoke: FAILED"
     assert "run-123" in body and "Passed: 8" in body and "Failed: 2" in body
     assert "Environment: qa3" in body and "Browser(s): chromium, firefox" in body
-    assert "Test cases (2):" in body and "- tests/test_checkout.py::test_checkout" in body
+    assert "Test case results (2):" in body and "Test cases (" not in body
     assert "https://amplify.example.com/" in body
     assert "View report: https://amplify.example.com/shared-report/token/report.html" in body
     assert "Download report: https://amplify.example.com/shared-report/token/download" in body
@@ -60,7 +60,12 @@ def test_the_completion_message_contains_run_status_totals_and_public_link(monke
     assert "FAILED" in html
     assert "qa3" in html and "chromium, firefox" in html
     assert "tests/test_login.py::test_login" in html
-    assert "Test cases" in html
+    assert "Test cases <span" not in html
+    assert html.count("tests/test_checkout.py::test_checkout") == 1
+    assert 'aria-label="Test case results"' in html
+    assert "<th scope=\"col\"" in html and ">Environment</th>" in html and ">Status</th>" in html
+    assert "tests/test_login.py::test_login | qa3 | chromium | Passed" in body
+    assert "tests/test_checkout.py::test_checkout | qa3 | chromium | Failed" in body
     assert "Report links are read-only and expire after seven days." in html
 
 
@@ -115,6 +120,7 @@ def test_html_completion_message_escapes_user_and_untrusted_run_text(monkeypatch
     assert "&lt;b&gt;tests/a.py&lt;/b&gt;" in html
     assert ">9</td>" in html and ">0</td>" in html
     assert "Pass rate" in html
+    assert "Not recorded" in html
 
 
 def test_html_completion_message_bounds_large_test_lists(monkeypatch):
@@ -128,11 +134,81 @@ def test_html_completion_message_bounds_large_test_lists(monkeypatch):
     html = message.get_body(preferencelist=("html",)).get_content()
     plain = message.get_body(preferencelist=("plain",)).get_content()
 
-    assert "Test cases" in html and f"({len(tests)})" in html
-    assert f"Showing the first {email.MAX_EMAIL_TEST_CASES} of {len(tests)} test cases." in html
+    assert "Test case results" in html and f"({len(tests)})" in html
+    assert f"Showing the first {email.MAX_EMAIL_TEST_CASES} of {len(tests)} test results." in html
     assert tests[email.MAX_EMAIL_TEST_CASES - 1] in html
     assert tests[email.MAX_EMAIL_TEST_CASES] not in html
     assert "open the report for the complete list." in plain.lower()
+
+
+def test_email_result_rows_keep_browser_outcomes_separate_and_do_not_infer_missing_statuses(monkeypatch):
+    message_config(monkeypatch)
+    nodeid = "tests/a.py::test_a"
+    run = {
+        "status": "completed", "environment": "<SIT>", "passed": 1, "failed": 1,
+        "chunk_details": [
+            {"browser": "chromium", "results": [{"test_results": [
+                {"nodeid": nodeid, "outcome": "passed"},
+                {"nodeid": "tests/a.py::test_skipped", "outcome": "skipped"},
+                {"nodeid": "tests/<script>.py", "outcome": "<img src=x>"},
+                None,
+            ]}, "invalid"]},
+            {"browser": "firefox", "results": [{"test_results": [
+                {"nodeid": nodeid, "outcome": "failed"},
+                {"nodeid": "tests/a.py::test_error", "outcome": "error"},
+            ]}]},
+            {"results": "invalid"},
+            None,
+        ],
+    }
+    message = email.completion_message(
+        {"name": "Smoke"}, {"outcome": "failed"}, run, [], copy_only=True,
+    )
+    body = message.get_body(preferencelist=("plain",)).get_content()
+    html = email.clipboard_html(message)
+    assert f"{nodeid} | <SIT> | chromium | Passed" in body
+    assert f"{nodeid} | <SIT> | firefox | Failed" in body
+    assert "test_skipped | <SIT> | chromium | Skipped" in body
+    assert "test_error | <SIT> | firefox | Error" in body
+    assert "tests/<script>.py | <SIT> | chromium | Not recorded" in body
+    assert "Test case results (5)" in html and "Test cases (" not in body
+    assert "<script>" not in html and "<img src=x>" not in html
+    assert "&lt;SIT&gt;" in html and "tests/&lt;script&gt;.py" in html
+
+
+def test_email_result_tables_are_bounded_independently_of_unique_test_names(monkeypatch):
+    message_config(monkeypatch)
+    results = [{"nodeid": "tests/a.py::test_a", "outcome": "passed"}] * (email.MAX_EMAIL_TEST_CASES + 1)
+    message = email.completion_message(
+        {"name": "Smoke"}, {"outcome": "passed"},
+        {"environment": "SIT", "chunk_details": [{"browser": "chromium", "results": [{"test_results": results}]}]},
+        [], copy_only=True,
+    )
+    html = email.clipboard_html(message)
+    assert "Test case results (201)" in html
+    assert "Showing the first 200 of 201 test results." in html
+    result_table = html.split('aria-label="Test case results"', 1)[1].split("</table>", 1)[0]
+    assert result_table.count(">Passed</td>") == email.MAX_EMAIL_TEST_CASES
+
+
+@pytest.mark.parametrize("duration, expected", [
+    (1.234, "1.234s"), (0, "0.000s"), (None, "Not recorded"), (-1, "Not recorded"),
+    (True, "Not recorded"), ("1.2", "Not recorded"), (float("nan"), "Not recorded"),
+    (float("inf"), "Not recorded"), ("<script>alert(1)</script>", "Not recorded"),
+])
+def test_email_tables_show_reported_duration_without_inventing_missing_or_invalid_times(monkeypatch, duration, expected):
+    message_config(monkeypatch)
+    message = email.completion_message(
+        {"name": "Smoke"}, {"outcome": "passed"},
+        {"environment": "SIT", "chunk_details": [{"browser": "chromium", "results": [{"test_results": [
+            {"nodeid": "tests/a.py::test_a", "outcome": "passed", "duration": duration},
+        ]}]}]}, [], copy_only=True,
+    )
+    html = email.clipboard_html(message)
+    plain = message.get_body(preferencelist=("plain",)).get_content()
+    assert ">Duration</th>" in html and f">{expected}</td>" in html
+    assert f"tests/a.py::test_a | SIT | chromium | Passed | {expected}" in plain
+    assert "<script>" not in html and "NaN" not in html and "Infinity" not in html
 
 
 def test_completion_email_embeds_the_configured_logo_and_brand_name(monkeypatch, tmp_path):

@@ -35,7 +35,7 @@ def _display_text(value, limit: int = 200) -> str:
     return re.sub(r"[\x00-\x1f\x7f]+", " ", pc.text(value, limit)).strip()
 
 
-def _run_context(run: dict) -> tuple[str, list[str], list[str], int]:
+def _run_context(run: dict) -> tuple[str, list[str], list[dict], int]:
     environment = _display_text(run.get("environment"), 200)
     browsers = list(dict.fromkeys(
         value for value in (
@@ -49,27 +49,34 @@ def _run_context(run: dict) -> tuple[str, list[str], list[str], int]:
             if browser and browser not in browsers:
                 browsers.append(browser)
 
-    names, seen = [], set()
-
-    def remember(value) -> None:
-        name = _display_text(value, 500)
-        if name and name not in seen:
-            seen.add(name)
-            names.append(name)
+    results = []
 
     for chunk in pc.dicts(run.get("chunk_details")):
+        browser = _display_text(chunk.get("browser"), 60)
         if not isinstance(chunk.get("results"), list):
             continue
         for result in pc.dicts(chunk.get("results")):
             if not isinstance(result.get("test_results"), list):
                 continue
             for test in pc.dicts(result.get("test_results")):
-                remember(test.get("nodeid"))
-    if not seen:
-        for selected in pc.texts(run.get("tests")):
-            remember(selected)
-    total = len(names)
-    return environment, browsers, names[:MAX_EMAIL_TEST_CASES], total
+                name = _display_text(test.get("nodeid"), 500)
+                if name:
+                    status = {
+                        "passed": "Passed", "failed": "Failed", "broken": "Broken", "error": "Error",
+                        "skipped": "Skipped", "xfailed": "Expected failure", "xpassed": "Unexpected pass",
+                        "cancelled": "Cancelled",
+                    }.get(_display_text(test.get("outcome"), 40).lower(), "Not recorded")
+                    duration = pc.duration(test.get("duration"))
+                    results.append({"name": name, "environment": environment or "Not recorded",
+                                    "browser": browser or "Not recorded", "status": status,
+                                    "duration": f"{duration:.3f}s" if duration is not None else "Not recorded"})
+    if not results:
+        names = dict.fromkeys(_display_text(selected, 500) for selected in pc.texts(run.get("tests")))
+        results = [{"name": name, "environment": environment or "Not recorded",
+                    "browser": ", ".join(browsers) or "Not recorded", "status": "Not recorded",
+                    "duration": "Not recorded"}
+                   for name in names if name]
+    return environment, browsers, results[:MAX_EMAIL_TEST_CASES], len(results)
 
 
 def _finished_at(value) -> str:
@@ -84,7 +91,8 @@ def _finished_at(value) -> str:
 
 
 def _completion_html(job: dict, execution: dict, run: dict, report_name: str, outcome: str,
-                     environment: str, browsers: list[str], test_cases: list[str], test_case_total: int,
+                     environment: str, browsers: list[str],
+                     test_results: list[dict], test_result_total: int,
                      passed: int, failed: int, skipped: int, chunks_done: int,
                      chunks_total: int, report_url: str, download_url: str,
                      public_url: str, brand_name: str, logo_cid: str) -> str:
@@ -131,43 +139,54 @@ def _completion_html(job: dict, execution: dict, run: dict, report_name: str, ou
         for label, value in detail_rows
     )
 
-    test_rows = "".join(
-        f"""
-          <tr>
-            <td style="padding:9px 12px; border-bottom:1px solid #eef2f7; color:#94a3b8;
-                       font:700 11px Arial, sans-serif; width:38px; text-align:right;">{index:02d}</td>
-            <td style="padding:9px 12px; border-bottom:1px solid #eef2f7; color:#334155;
-                       font:12px Consolas, 'Courier New', monospace; overflow-wrap:anywhere;">{e(test)}</td>
-          </tr>"""
-        for index, test in enumerate(test_cases, start=1)
+    columns = (("name", "Test case", "45%"), ("environment", "Environment", "15%"),
+               ("browser", "Browser", "14%"), ("status", "Status", "13%"), ("duration", "Duration", "13%"))
+    status_colors = {
+        "Passed": ("#ecfdf5", "#047857"),
+        "Failed": ("#fef2f2", "#b91c1c"), "Broken": ("#fef2f2", "#b91c1c"), "Error": ("#fef2f2", "#b91c1c"),
+        "Skipped": ("#fef9c3", "#a16207"), "Expected failure": ("#fef9c3", "#a16207"),
+        "Cancelled": ("#fef9c3", "#a16207"),
+    }
+
+    def result_cell(test: dict, key: str, width: str) -> str:
+        background, color = status_colors.get(test["status"], ("#f8fafc", "#475569")) \
+            if key == "status" else ("#ffffff", "#334155")
+        wrapping = "overflow-wrap:anywhere; word-break:break-word;" if key == "name" \
+            else "overflow-wrap:break-word; word-break:normal;"
+        weight = "700" if key == "status" else "400"
+        return (
+            f'<td width="{width}" style="width:{width}; padding:10px; border:1px solid #e2e8f0;'
+            f' vertical-align:top; background:{background}; color:{color};'
+            f' font:{weight} 12px Arial, sans-serif; line-height:1.4; {wrapping}">{e(test[key])}</td>'
+        )
+
+    result_rows = "".join(
+        '<tr>' + ''.join(result_cell(test, key, width) for key, _label, width in columns) + '</tr>'
+        for test in test_results
     )
-    if len(test_cases) < test_case_total:
-        test_rows += f"""
-          <tr>
-            <td colspan="2" style="padding:10px 12px; color:#64748b; font:12px Arial, sans-serif;">
-              Showing the first {len(test_cases)} of {test_case_total} test cases. Open the report for the complete list.
-            </td>
-          </tr>"""
-    test_section = f"""
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-             style="margin-top:18px; border:1px solid #e5e7eb; border-radius:10px;
-                    border-collapse:separate; overflow:hidden; background:#ffffff;">
-        <tr>
-          <td colspan="2" style="padding:12px 14px; color:#0f172a; background:#f8fafc;
-                                 border-bottom:1px solid #e5e7eb; font:700 12px Arial, sans-serif;">
-            Test cases <span style="color:#94a3b8; font-weight:400;">({test_case_total})</span>
-          </td>
-        </tr>
-        {test_rows}
-      </table>
-    """ if test_cases else """
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-             style="margin-top:18px; border:1px solid #e5e7eb; border-radius:10px; background:#ffffff;">
-        <tr>
-          <td style="padding:12px 14px; color:#64748b; font:12px Arial, sans-serif;">
-            No test-case names were returned by this run.
-          </td>
-        </tr>
+    if len(test_results) < test_result_total:
+        result_rows += (
+            f'<tr><td colspan="{len(columns)}" style="padding:10px 12px; color:#64748b; font:12px Arial, sans-serif;">'
+            f'Showing the first {len(test_results)} of {test_result_total} test results. '
+            'Open the report for the complete list.</td></tr>'
+        )
+    result_section = f"""
+      <table width="100%" cellpadding="0" cellspacing="0" aria-label="Test case results"
+             style="width:100%; margin-top:18px; table-layout:fixed;
+                    border-collapse:collapse; background:#ffffff;">
+        <colgroup>{''.join(f'<col width="{width}" style="width:{width};">' for _key, _label, width in columns)}</colgroup>
+        <thead>
+          <tr><th colspan="{len(columns)}" style="padding:12px 10px; border:1px solid #e2e8f0; text-align:left;
+                                    background:#f8fafc; color:#0f172a; font:700 12px Arial, sans-serif;">
+            Test case results ({test_result_total})
+          </th></tr>
+          <tr>{''.join(
+            f'<th scope="col" width="{width}" style="width:{width}; padding:10px; border:1px solid #e2e8f0;'
+            f' text-align:left; white-space:nowrap; background:#f8fafc;'
+            f' color:#64748b; font:700 11px Arial, sans-serif;">{e(label)}</th>'
+            for _key, label, width in columns
+        )}</tr></thead>
+        <tbody>{result_rows or f'<tr><td colspan="{len(columns)}" style="padding:12px; color:#64748b; font:12px Arial, sans-serif;">No per-test results were returned by this run.</td></tr>'}</tbody>
       </table>
     """
 
@@ -306,7 +325,7 @@ def _completion_html(job: dict, execution: dict, run: dict, report_name: str, ou
                 {details}
               </table>
               {error_block}
-              {test_section}
+              {result_section}
               {action_table}
               {report_note}
             </td>
@@ -376,7 +395,7 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
     chunks = run.get("chunks") if isinstance(run.get("chunks"), dict) else {}
     chunks_done = pc.count(chunks.get("completed"))
     chunks_total = pc.count(chunks.get("total"))
-    environment, browsers, test_cases, test_case_total = _run_context(
+    environment, browsers, test_results, test_result_total = _run_context(
         run if isinstance(run, dict) else {}
     )
     lines = [
@@ -394,15 +413,17 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
         f"Skipped: {skipped}",
         f"Chunks: {chunks_done}/{chunks_total} completed",
     ])
-    if test_cases:
-        lines.extend(["", f"Test cases ({test_case_total}):"])
-        lines.extend(f"- {test}" for test in test_cases)
-        if len(test_cases) < test_case_total:
-            lines.append(
-                f"Showing the first {len(test_cases)} of {test_case_total}; open the report for the complete list."
-            )
-    else:
-        lines.extend(["", "Test cases: No test-case names were returned by this run."])
+    lines.extend(["", f"Test case results ({test_result_total}):", "Test case | Environment | Browser | Status | Duration"])
+    lines.extend(
+        f"{test['name']} | {test['environment']} | {test['browser']} | {test['status']} | {test['duration']}"
+        for test in test_results
+    )
+    if len(test_results) < test_result_total:
+        lines.append(
+            f"Showing the first {len(test_results)} of {test_result_total}; open the report for the complete list."
+        )
+    if not test_results:
+        lines.append("No per-test results were returned by this run.")
     if execution.get("error"):
         lines.extend(["", f"Error: {execution['error']}"])
     if execution.get("report_url"):
@@ -432,7 +453,7 @@ def completion_message(job: dict, execution: dict, run: dict, recipients: list[s
     message.add_alternative(
         _completion_html(
             job, execution, run, report_name, outcome.lower(), environment, browsers,
-            test_cases, test_case_total, passed, failed, skipped, chunks_done, chunks_total,
+            test_results, test_result_total, passed, failed, skipped, chunks_done, chunks_total,
             _safe_url(execution.get("report_url")), _safe_url(execution.get("download_url")),
             _safe_url(config.get("public_url")), brand_name, logo_cid,
         ),

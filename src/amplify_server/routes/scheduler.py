@@ -127,6 +127,7 @@ def _hook_execution_response(execution_id: str, state: dict, reused: bool | None
         "execution_id": execution_id,
         "status": state.get("status") or "queued",
         "report_status": "pending",
+        "email_status": "pending",
     }
     if reused is not None:
         response["reused"] = reused
@@ -137,7 +138,8 @@ def _hook_execution_response(execution_id: str, state: dict, reused: bool | None
         f"{_hook_public_url()}/api/scheduler/hooks/executions/{execution_id}"
     )
     terminal = state.get("run_status") in ("completed", "cancelled")
-    retry_after = None
+    retry_after = 5
+    links = {}
     if terminal and state.get("run_id"):
         try:
             links = scheduler.public_grid_report_links(
@@ -145,6 +147,7 @@ def _hook_execution_response(execution_id: str, state: dict, reused: bool | None
             )
             response.update(links)
             response["report_status"] = "ready"
+            retry_after = None
         except scheduler.SchedulerReportError as exc:
             if exc.status in (404, 503):
                 response["report_status"] = "pending"
@@ -152,8 +155,23 @@ def _hook_execution_response(execution_id: str, state: dict, reused: bool | None
             else:
                 response["report_status"] = "error"
                 response["report_error"] = str(exc)
+                retry_after = None
     elif state.get("status") == "failed" and not state.get("run_id"):
         response["report_status"] = "unavailable"
+        retry_after = None
+    if terminal or (state.get("status") == "failed" and not state.get("run_id")):
+        try:
+            response["email"] = scheduler.execution_email_content(
+                execution_id, state["user_id"], public_url=_hook_public_url(), report_links=links,
+            )
+            response["email_status"] = "ready"
+        except KeyError:
+            response["email_status"] = "unavailable"
+            response["email_error"] = "The schedule or execution is no longer available."
+        except scheduler.SchedulerEmailError as exc:
+            scheduler.log.warning("Could not compose hook email for %s: %s", execution_id, exc)
+            response["email_status"] = "error"
+            response["email_error"] = str(exc)
     return response, retry_after
 
 
@@ -177,6 +195,7 @@ def scheduler_external_hook():
     state = scheduler.hook_execution_status(execution_id)
     response, retry_after = _hook_execution_response(execution_id, state, reused=not created)
     payload = jsonify(response)
+    payload.headers["Cache-Control"] = "no-store"
     if retry_after:
         payload.headers["Retry-After"] = str(retry_after)
     return payload, (202 if created else 200)
@@ -193,6 +212,7 @@ def scheduler_external_hook_status(execution_id: str):
         return jsonify({"error": "Hook token does not match this execution"}), 404
     response, retry_after = _hook_execution_response(execution_id, state)
     payload = jsonify(response)
+    payload.headers["Cache-Control"] = "no-store"
     if retry_after:
         payload.headers["Retry-After"] = str(retry_after)
     return payload

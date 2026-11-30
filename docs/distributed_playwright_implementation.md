@@ -773,6 +773,14 @@ or both trigger sources:
   are still settling, the answer has `report_status:pending` and `Retry-After:5`; once ready it includes the direct
   anonymous HTML `report_url`, `report_download_url` and `report_expires_at`, created through the same bounded public
   share capability used by Dashboard and completion emails.
+  Responses also include `email_status:pending` while the execution is queued or running. Once terminal,
+  `email_status:ready` includes `email: {subject, body, html, warning}` using the same composer and portable
+  embedded-logo HTML as **Copy email**. This works for successful and failed executions even when SMTP or the
+  schedule's email notification is disabled. The HTML includes one test-result table without a duplicate test-case list.
+  A failed launch also produces an email with its execution error. If composition fails, the response explicitly
+  returns `email_status:error` and `email_error`, without an incomplete email. Report readiness is independent:
+  an email can be ready while `report_status:pending`; its `warning` explains omitted links. Poll again if links
+  are needed. Trigger and status responses use `Cache-Control:no-store`; token rotation invalidates polling too.
 
 Calendar, manual and hook executions use the exact same Amplify `start_run_for_user` path as Grid → New run, including
 snapshot validation, coordinator feature checks and pytest-argument validation. Due executions are submitted to a
@@ -795,15 +803,82 @@ banner, environment, browser(s), result metrics, run details, executed test-case
 plain-text alternative keeps the message readable in clients that do not render HTML. Trigger and SMTP error details
 are shown only to the schedule owner. Test lists are bounded for email size, with the full names remaining available in
 the linked report.
+One **Test case results** table shows each test's name, run environment, browser,
+pass/fail/skip/error status and duration in seconds (three decimal places). Rows come directly from the Grid runner's
+reported pytest results stored by the coordinator, not from parsing the rendered Allure report. The runner's results
+plugin adds each test's setup, call and teardown durations. Missing or invalid durations show **Not recorded**, not zero.
+The same test on different browsers has separate rows, so a passing browser does not hide
+a failing one. Missing per-test outcomes are shown as **Not recorded**, never inferred from the run's totals.
+The result table is limited to 200 rows with an explicit count and report link for the complete results.
+Passed status cells are green, failed/broken/error cells red, and skipped cells yellow. Column widths, borders,
+wrapping and colors are inline so long test names do not squeeze other columns into vertical text in HTML pastes.
 
 For a failed email delivery, the schedule owner can select **Copy email** beside the failed status in Recent triggers.
 The dialog reconstructs the subject and HTML email from the current schedule and Grid run; it is not an exact
 snapshot of the original email. When available, it creates fresh read-only report links that expire after seven days.
-The formatted email can be pasted into a rich-text email editor; the subject is shown separately. The dialog warns if
+The formatted email can be pasted into a rich-text email editor; the subject is shown separately.
+The copy action provides formatted HTML and a plain-text alternative, never HTML source as the plain-text body.
+Use a normal rich-text paste to retain the table and colors; a plain-text-only paste cannot retain formatting.
+The dialog warns if
 links cannot be included and allows manually selecting the preview when clipboard access is unavailable. Email clients
 may handle embedded images and formatting differently. The centered preview keeps the copy button visible on smaller
 screens.
 Other users, including administrators who do not own the schedule, cannot access this content.
+
+### Using the HTML email from an Azure DevOps pipeline
+
+Create the schedule's external-hook token in Amplify and store it as an Azure DevOps **secret** variable
+`schedulerToken`. Set `amplifyHookUrl` to the reachable Amplify trigger URL
+`https://<your-amplify-host>/api/scheduler/hooks/trigger`, and configure Amplify's public URL so its `status_url`
+and report links are reachable by the pipeline agent. A trigger is asynchronous: it cannot return final pass/fail
+results before tests finish. This step triggers once, polls with the same token, and saves the returned email for
+your existing email-sending task or process; it does not require Amplify SMTP and does not send email itself.
+
+```yaml
+steps:
+- bash: |
+    python3 - <<'PY'
+    import json
+    import os
+    import time
+    from pathlib import Path
+    from urllib.request import Request, urlopen
+
+    headers = {"X-Scheduler-Token": os.environ["SCHEDULER_TOKEN"],
+               "Content-Type": "application/json",
+               "Idempotency-Key": os.environ["BUILD_BUILDID"]}
+    def read(url, body=None):
+        request = Request(url, data=body, headers=headers)
+        with urlopen(request, timeout=180) as response:
+            return json.load(response)
+
+    result = read(os.environ["SCHEDULER_TRIGGER_URL"], b"{}")
+    deadline = time.monotonic() + 1800
+    while result["email_status"] == "pending":
+        if time.monotonic() >= deadline:
+            raise SystemExit("Timed out waiting for the scheduled run email")
+        time.sleep(5)
+        result = read(result["status_url"])
+    if result["email_status"] != "ready":
+        raise SystemExit(result.get("email_error", "Scheduled email is unavailable"))
+    email = result["email"]
+    output = Path(os.environ["BUILD_ARTIFACTSTAGINGDIRECTORY"]) / "scheduler-email"
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "email.html").write_text(email["html"], encoding="utf-8")
+    (output / "subject.txt").write_text(email["subject"], encoding="utf-8")
+    (output / "email.json").write_text(json.dumps(email), encoding="utf-8")
+    print("Scheduler email saved for the pipeline email-sending step.")
+    PY
+  displayName: Trigger Amplify and retrieve formatted email
+  env:
+    SCHEDULER_TRIGGER_URL: $(amplifyHookUrl)
+    SCHEDULER_TOKEN: $(schedulerToken)
+```
+
+Use `subject.txt` as the subject and `email.html` as the HTML body in the following sending step; `email.json`
+also contains the plain-text body and any report-link warning. Do not print tokens, report capability URLs or
+email bodies into pipeline logs. As with Copy email, content is reconstructed from the current schedule/run and
+links are freshly generated rather than an archived snapshot of a previously sent message.
 
 **Live view** (watching a pod's browser while its tests run; Amplify's Grid tab → **👁 Live**)
 

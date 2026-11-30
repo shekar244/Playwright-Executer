@@ -278,6 +278,8 @@ def test_an_external_hook_rejects_invalid_grid_inputs_before_queueing(app, admin
 def test_an_idempotent_replay_reports_the_existing_execution_state(app, admin, monkeypatch):
     token = create(admin).get_json()["hook_token"]
     monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: None)
+    monkeypatch.setattr("amplify_server.grid_data.get_run",
+                        lambda _run: ({"status": "completed", "environment": "SIT", "chunks": {}}, None))
     monkeypatch.setattr(
         scheduler, "public_grid_report_links",
         lambda run_id, user_id, public_url: {
@@ -304,10 +306,14 @@ def test_an_idempotent_replay_reports_the_existing_execution_state(app, admin, m
     replay = app.test_client().post("/api/scheduler/hooks/trigger", json={}, headers=headers)
 
     assert replay.status_code == 200
-    assert replay.get_json() == {
+    payload = replay.get_json()
+    content = payload.pop("email")
+    assert "SIT" in content["html"] and "Nightly smoke: FAILED" in content["subject"]
+    assert payload == {
         "ok": True, "execution_id": execution_id, "status": "failed", "reused": True,
         "run_id": "run-finished", "run_status": "completed", "outcome": "failed",
         "report_status": "ready",
+        "email_status": "ready",
         "report_url": "http://localhost/shared-report/share-token/report.html",
         "report_download_url": "http://localhost/shared-report/share-token/download",
         "report_expires_at": 9_999_999_999,
@@ -316,9 +322,99 @@ def test_an_idempotent_replay_reports_the_existing_execution_state(app, admin, m
     }
 
 
+def test_completed_hooks_return_the_copy_email_content_with_results_without_requiring_smtp(app, user, monkeypatch):
+    created = create(user).get_json()
+    token = created["hook_token"]
+    owner_id = User.get_by_username("plain").id
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: None)
+    monkeypatch.setattr("amplify_server.scheduler_email.load_smtp_config",
+                        lambda: {"host": "", "from_email": "", "public_url": "https://example.test"})
+    monkeypatch.setattr("amplify_server.server_secrets.load_smtp_config",
+                        lambda: {"public_url": "https://example.test"})
+    run = {"status": "completed", "environment": "SIT", "passed": 1, "failed": 1, "chunks": {},
+           "chunk_details": [{"browser": "chromium", "results": [{"test_results": [
+               {"nodeid": "tests/a.py::test_pass", "outcome": "passed"},
+               {"nodeid": "tests/a.py::test_fail", "outcome": "failed"},
+           ]}]}]}
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda _run: (run, None))
+    monkeypatch.setattr(scheduler, "public_grid_report_links", lambda *args: {
+        "report_url": "https://example.test/shared-report/token/report.html",
+        "report_download_url": "https://example.test/shared-report/token/download",
+    })
+    headers = {"X-Scheduler-Token": token, "Idempotency-Key": "email-pipeline"}
+    client = app.test_client()
+    started = client.post("/api/scheduler/hooks/trigger", json={}, headers=headers)
+    assert started.status_code == 202 and started.get_json()["email_status"] == "pending"
+    assert "email" not in started.get_json() and started.headers["Retry-After"] == "5"
+    execution_id = started.get_json()["execution_id"]
+    conn = get_db_connection()
+    conn.execute(
+        """UPDATE scheduler_executions SET status = 'failed', run_id = 'run-email', run_status = 'completed',
+           outcome = 'failed', notification_status = 'failed', finished_at = '2026-11-29T12:00:00Z'
+           WHERE id = ?""", (execution_id,),
+    )
+    conn.commit()
+    conn.close()
+    copied = user.post(f"/api/scheduler/executions/{execution_id}/email-content").get_json()
+    polled = client.get(started.get_json()["status_url"], headers=headers)
+    replayed = client.post("/api/scheduler/hooks/trigger", json={}, headers=headers)
+    for response in (polled, replayed):
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        payload = response.get_json()
+        assert payload["email_status"] == "ready" and payload["email"] == copied
+        assert "tests/a.py::test_pass | SIT | chromium | Passed" in payload["email"]["body"]
+        assert "tests/a.py::test_fail | SIT | chromium | Failed" in payload["email"]["body"]
+        assert payload["email"]["html"].startswith("<!doctype html>")
+    other_token = create(user, name="Different schedule").get_json()["hook_token"]
+    assert client.get(started.get_json()["status_url"],
+                      headers={"X-Scheduler-Token": other_token}).status_code == 404
+    assert client.get(started.get_json()["status_url"]).status_code == 401
+    assert scheduler.failed_email_content(execution_id, owner_id) == copied
+    user.post(f"/api/scheduler/jobs/{created['job']['id']}/hook/rotate")
+    assert client.get(started.get_json()["status_url"], headers=headers).status_code == 404
+
+
+def test_hook_email_errors_are_explicit_and_failed_launches_still_have_an_email(app, admin, monkeypatch):
+    token = create(admin).get_json()["hook_token"]
+    monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: None)
+    monkeypatch.setattr(scheduler, "public_grid_report_links", lambda *args: (_ for _ in ()).throw(
+        scheduler.SchedulerReportError("No report available", 404)))
+    headers = {"X-Scheduler-Token": token}
+    client = app.test_client()
+    started = client.post("/api/scheduler/hooks/trigger", json={}, headers=headers).get_json()
+    execution_id = started["execution_id"]
+    conn = get_db_connection()
+    conn.execute(
+        """UPDATE scheduler_executions SET status = 'failed', outcome = 'failed', error = 'Grid offline'
+           WHERE id = ?""", (execution_id,),
+    )
+    conn.commit()
+    response = client.get(started["status_url"], headers=headers).get_json()
+    assert response["email_status"] == "ready" and response["report_status"] == "unavailable"
+    assert "Error: Grid offline" in response["email"]["body"]
+    conn.execute(
+        """UPDATE scheduler_executions SET run_id = 'run-email', run_status = 'completed'
+           WHERE id = ?""", (execution_id,),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("amplify_server.grid_data.get_run", lambda _run: (None, "coordinator offline"))
+    response = client.get(started["status_url"], headers=headers).get_json()
+    assert response["email_status"] == "error" and "email" not in response
+    assert "coordinator offline" in response["email_error"]
+    monkeypatch.setattr("amplify_server.grid_data.get_run",
+                        lambda _run: ({"status": "completed", "environment": "SIT", "chunks": {}}, None))
+    response = client.get(started["status_url"], headers=headers).get_json()
+    assert response["email_status"] == "ready" and response["report_status"] == "pending"
+    assert "not included" in response["email"]["warning"]
+    assert "View report:" not in response["email"]["body"]
+
+
 def test_a_hook_execution_can_be_polled_by_id_with_the_same_token(app, admin, monkeypatch):
     token = create(admin).get_json()["hook_token"]
     monkeypatch.setattr(scheduler.engine, "_submit", lambda execution_id, inputs=None: None)
+    monkeypatch.setattr("amplify_server.grid_data.get_run",
+                        lambda _run: ({"status": "completed", "environment": "SIT", "chunks": {}}, None))
     headers = {"X-Scheduler-Token": token, "Idempotency-Key": "pipeline-status-poll"}
     started = app.test_client().post("/api/scheduler/hooks/trigger", json={}, headers=headers)
     execution_id = started.get_json()["execution_id"]
@@ -350,6 +446,8 @@ def test_a_hook_execution_can_be_polled_by_id_with_the_same_token(app, admin, mo
     assert response.status_code == 200
     assert response.get_json()["execution_id"] == execution_id
     assert response.get_json()["report_status"] == "ready"
+    assert response.get_json()["email_status"] == "ready"
+    assert "Nightly smoke: PASSED" in response.get_json()["email"]["subject"]
     assert response.get_json()["report_url"].endswith("/shared-report/run-ready/report.html")
     assert app.test_client().get(
         f"/api/scheduler/hooks/executions/{execution_id}",
