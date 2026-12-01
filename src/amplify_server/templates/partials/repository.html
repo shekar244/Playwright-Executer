@@ -23,6 +23,14 @@
   .repo-form { display:flex; flex-direction:column; gap:10px; }
   #repoTable td { vertical-align:middle; }
   #page-repository .btn { white-space:nowrap; }
+  /* Clone card folds (remembered in this browser): collapsed, it squeezes to a narrow column and Active repository widens. */
+  .repo-fold-title { display:flex; align-items:center; gap:6px; cursor:pointer; user-select:none; }
+  .repo-fold-title::before { content:'▾'; display:inline-block; width:14px; color:var(--text-dim); }
+  .repo-collapsed .repo-fold-title::before { content:'▸'; }
+  .repo-fold { margin-left:auto; padding:0 8px; font-size:14px; line-height:20px; }
+  #page-repository .dash-card.repo-collapsed > :not(.dash-card-title) { display:none !important; }
+  .repo-collapsed .repo-fold-title { white-space:nowrap; overflow:hidden; }
+  @media (min-width: 961px) { .repo-top:has(> .dash-card.repo-collapsed:last-child) { grid-template-columns:1fr 220px; } }
 </style>
 
 <div id="page-repository">
@@ -61,9 +69,10 @@
       </div>
 
       <!-- ── Clone ───────────────────────────────────────────────────────── -->
-      <div class="dash-card">
-        <div class="dash-card-title">Clone a repository</div>
-        <div class="repo-form">
+      <div class="dash-card" id="repoCloneCard">
+        <div class="dash-card-title repo-fold-title" onclick="repoToggleClone()" title="Collapse / expand">Clone a repository
+          <button type="button" class="btn btn-sm repo-fold" id="repoCloneFold" aria-controls="repoCloneBody" aria-expanded="true" title="Collapse">−</button></div>
+        <div class="repo-form" id="repoCloneBody">
           <div class="field"><label for="repoCloneUrl">Git URL</label>
             <input type="text" id="repoCloneUrl" placeholder="https://github.com/org/repo.git" autocomplete="off"></div>
           <div class="field"><label for="repoCloneToken">Access token (PAT) <span class="hint">for private repos — saved for this repo, never shown again</span></label>

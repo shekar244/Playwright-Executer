@@ -10,7 +10,9 @@ A definition says how one pytest option is formed and where its value comes from
 
   kind   choice      — one of `values` (a dropdown in the Grid tab); "" = not passed, unless `required`
          switch      — the bare flag, on or off (a checkbox)
-         toggle      — the flag and its configured value, on or off (a checkbox)
+         toggle      — the flag and its configured value, on or off (a checkbox). The value may be written in the
+                       flag itself — "--tracing on" (separate) or "--tracing=on" (joined) — and then the
+                       definition's own `style` and `value` are ignored.
   visible            — false keeps the saved default fixed and hides the argument from New run
   report_environment — true includes the selected value in the run's reporting environment
   style  separate → `--env qa3`   joined → `--env=qa3`   (switches are always just the flag)
@@ -23,7 +25,6 @@ copies recognized environment flags into new-run reporting metadata without vali
 """
 from __future__ import annotations
 
-import json
 import re
 
 from amplify_server.server_secrets import _load_server_file, save_server_config
@@ -36,6 +37,7 @@ KINDS = ("choice", "switch", "toggle")
 FLAG = re.compile(r"^(-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]{0,63})$")
 RESERVED = frozenset()
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_INLINE = re.compile(r"^(\S+?)(=|\s+)(.*)$", re.S)   # "--opt value" / "--opt=value": a toggle's value written in its flag
 _KEY = "grid_pytest_args"
 
 # Informational catalog of flags the Grid runner adds automatically (see src/runner/runner_client.py).
@@ -148,8 +150,19 @@ def normalize(item) -> dict:
     """One definition, checked and in canonical form. Raises ValueError with a message fit for the admin."""
     if not isinstance(item, dict):
         raise ValueError("Each argument must be an object")
-    flag = _text(item.get("flag"), "The option", 66)
     kind = item.get("kind") or "choice"
+    flag = _text(item.get("flag"), "The option", 66 + 1 + MAX_VALUE if kind == "toggle" else 66)
+    inline_value = None
+    if kind == "toggle":
+        inline = _INLINE.match(flag)
+        if inline:                    # "--tracing on" / "--tracing=on": option, format and value all come from this text
+            flag, inline_value = inline.group(1), inline.group(3).strip()
+            item = {**item, "style": "joined" if inline.group(2) == "=" else "separate"}
+            if not inline_value:
+                raise ValueError(f"{flag}: write the value after the option, for example {flag} on")
+    elif _INLINE.match(flag):                                  # a space or "=" is never part of an option name
+        raise ValueError(f"{flag!r} is not a pytest option name (like -m or --env): to pass the option with a value, "
+                         "choose On/off with value, or Pick from values and list the values")
     if kind == "environment":                  # migrate old values to an ordinary pytest choice
         kind = "choice"
         if not item.get("values"):
@@ -177,7 +190,9 @@ def normalize(item) -> dict:
     if report_environment:
         out["report_environment"] = True
     if kind == "toggle":
-        value = _text(item.get("value"), f"{flag}: the value", MAX_VALUE)
+        value = inline_value if inline_value is not None else _text(item.get("value"), f"{flag}: the value", MAX_VALUE)
+        if not value:
+            raise ValueError(f"{flag}: write the value after the option, for example {flag} on")
         problem = check(flag, style, value)
         if problem:
             raise ValueError(problem)
@@ -302,19 +317,18 @@ def resolve(definitions: list[dict], selection) -> list[dict]:
 
 
 def reporting_environment(definitions: list[dict], args: list[dict]) -> str | None:
-    """Build reporting metadata from marked arguments; None keeps the coordinator's legacy behavior."""
-    marked = {d["flag"] for d in definitions if d.get("report_environment")}
+    """Build reporting metadata from marked arguments; None keeps the coordinator's legacy behavior.
+
+    Only the selected values, never the option names, joined with "-" (no spaces):
+    `--env int` and `--color green` give "int-green". A switch has no value, so an enabled one contributes its label.
+    """
+    marked = {d["flag"]: d for d in definitions if d.get("report_environment")}
     if not marked:
         return None
-    selected = [arg for arg in args if arg["flag"] in marked]
-    if len(selected) == 1 and selected[0]["style"] != "switch":
-        environment = selected[0]["value"]
-    else:
-        environment = " / ".join(
-            arg["flag"] if arg["style"] == "switch"
-            else f'{arg["flag"]}={json.dumps(arg["value"], ensure_ascii=False)}'
-            for arg in selected
-        )
+    environment = "-".join(
+        (marked[arg["flag"]].get("label") or arg["flag"]) if arg["style"] == "switch" else arg["value"]
+        for arg in args if arg["flag"] in marked
+    )
     if len(environment) > MAX_VALUE:
         raise ValueError(f"The combined reporting environment must be at most {MAX_VALUE} characters")
     return environment

@@ -287,3 +287,32 @@ function repoClone() {
 function repoCloneSaved(name) {
   _repoDoClone({ name });
 }
+
+// ── Clone card fold: collapsed, it squeezes to a narrow column and Active repository widens ───────────────────
+// Remembered in this browser, like the Grid tab's collapsible cards.
+const _REPO_CLONE_COLLAPSED_KEY = 'amplify.repo.cloneCollapsed';
+
+function _repoSetCloneCollapsed(collapsed) {
+  const card = document.getElementById('repoCloneCard');
+  const btn = document.getElementById('repoCloneFold');
+  if (!card || !btn) return;
+  card.classList.toggle('repo-collapsed', collapsed);
+  btn.textContent = collapsed ? '+' : '−';
+  btn.title = collapsed ? 'Expand' : 'Collapse';
+  btn.setAttribute('aria-expanded', String(!collapsed));
+}
+
+function repoToggleClone() {
+  const card = document.getElementById('repoCloneCard');
+  if (!card) return;
+  const collapsed = !card.classList.contains('repo-collapsed');
+  _repoSetCloneCollapsed(collapsed);
+  try { localStorage.setItem(_REPO_CLONE_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (e) { /* private mode */ }
+}
+
+(function _repoRestoreCloneCollapsed() {
+  let collapsed = false;
+  try { collapsed = localStorage.getItem(_REPO_CLONE_COLLAPSED_KEY) === '1'; } catch (e) { /* private mode */ }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => _repoSetCloneCollapsed(collapsed));
+  else _repoSetCloneCollapsed(collapsed);
+})();

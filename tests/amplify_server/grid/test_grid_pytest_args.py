@@ -78,7 +78,7 @@ def test_an_old_environment_argument_migrates_to_a_normal_choice(data_dir):
     ([{"flag": "-m", "kind": "choice", "values": ["a\nb"]}], "printable"),
     ([{"flag": "-m", "kind": "choice", "values": ["a"], "default": "b"}], "default must be one of"),
     ([{"flag": "--lf", "kind": "switch", "default": "yes"}], r"on \(true\) or off"),
-    ([dict(SIT, value="")], "printable"),
+    ([dict(SIT, value="")], "write the value after the option"),
     ([dict(SIT, value="--other")], "cannot start with '-'"),
     ([dict(SIT, value="SIT\nother")], "characters"),
     ([dict(SIT, default="SIT")], r"on \(true\) or off"),
@@ -156,7 +156,8 @@ def test_marked_arguments_form_a_reporting_environment_without_changing_pytest_a
     definitions = [dict(ENV, report_environment=True), dict(MARKS, report_environment=True),
                    dict(LF, report_environment=True)]
     args = grid_args.resolve(definitions, {"--env": "int", "-m": "regression", "--lf": True})
-    assert grid_args.reporting_environment(definitions, args) == '--env="int" / -m="regression" / --lf'
+    # Values only, never option names; an enabled switch contributes its label.
+    assert grid_args.reporting_environment(definitions, args) == "int-regression-Last failures"
     assert grid_args.words(args) == ["--env", "int", "-m", "regression", "--lf"]
     assert grid_args.reporting_environment(definitions, grid_args.resolve(
         definitions, {"--env": "int", "-m": "", "--lf": False})) == "int"
@@ -182,6 +183,36 @@ def test_a_valued_checkbox_includes_or_omits_the_whole_argument(data_dir, style,
     assert grid_args.resolve(hidden, {"--env": False}) == included
     with pytest.raises(ValueError, match=r"on \(true\) or off"):
         grid_args.resolve(saved, {"--env": "SIT"})
+
+
+@pytest.mark.parametrize("written, style, words", [
+    ("--tracing on", "separate", ["--tracing", "on"]),
+    ("  --tracing   on ", "separate", ["--tracing", "on"]),
+    ("--tracing=on", "joined", ["--tracing=on"]),
+    ("--tracing=retain-on-failure", "joined", ["--tracing=retain-on-failure"]),
+])
+def test_a_valued_checkbox_may_carry_its_value_in_the_option(data_dir, written, style, words):
+    # The option text decides the format and the value; a separately sent style / value is not considered.
+    saved = grid_args.save_definitions([{"flag": written, "label": "Tracing", "kind": "toggle",
+                                         "style": "joined" if style == "separate" else "separate",
+                                         "value": "ignored", "default": True}])
+    assert saved == [{"flag": "--tracing", "label": "Tracing", "kind": "toggle", "style": style,
+                      "value": words[-1].split("=")[-1], "default": True}]
+    assert grid_args.words(grid_args.resolve(saved, {})) == words
+
+
+@pytest.mark.parametrize("item, why", [
+    ({"flag": "--tracing", "kind": "toggle"}, "write the value after the option"),
+    ({"flag": "--tracing=", "kind": "toggle"}, "write the value after the option"),
+    ({"flag": "-t=on", "kind": "toggle"}, "short option"),
+    ({"flag": "--tracing -x", "kind": "toggle"}, "cannot start with '-'"),
+    ({"flag": "--tracing on", "kind": "switch"}, "choose On/off with value"),
+    ({"flag": "--tracing on", "kind": "choice", "values": ["on"]}, "choose On/off with value"),
+])
+def test_an_option_written_with_a_value_needs_on_off_with_value(data_dir, item, why):
+    with pytest.raises(ValueError, match=why):
+        grid_args.save_definitions([item])
+    assert grid_args.load_definitions() == []
 
 
 def test_the_words_the_runner_builds():
@@ -293,7 +324,7 @@ def test_the_admin_can_select_visible_and_hidden_arguments_for_reporting(admin, 
     response = start(user, pytest_args={"--env": "int", "-m": "smoke"})
     assert response.status_code == 200
     sent = next(body for method, path, body in coordinator.calls if path == "/api/runs")
-    assert sent["report_environment"] == '--env="int" / -m="regression"'
+    assert sent["report_environment"] == "int-regression"
     assert sent["pytest_args"] == [{"flag": "--env", "style": "separate", "value": "int"},
                                    {"flag": "-m", "style": "separate", "value": "regression"}]
 

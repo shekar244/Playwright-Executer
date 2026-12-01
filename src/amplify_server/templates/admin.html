@@ -371,12 +371,14 @@
         <div class="hint">The pytest options your project passes to runner pods, and the values users may pick for them
           in the Grid tab's <strong>New run</strong> form. <em>Pick from values</em> becomes a dropdown (values separated by commas);
           <em>On/off switch</em> passes the bare option when ticked; <em>On/off with value</em> passes the option
-          and its single configured value (for example, <code>--env SIT</code>). Unticking omits the entire argument.
+          together with its value, written as one in <em>pytest option</em> (for example, <code>--tracing on</code>, or
+          <code>--tracing=on</code> for the joined format), so its Format and Value columns are not used. Unticking omits the entire argument.
           Options must exist in the test repo (its
           <code>conftest.py</code> or an installed plugin) or pytest stops with "unrecognized arguments". Turn off
           <em>Show in New run</em> to apply the saved default without exposing a selector. Select
-          <em>Use in reporting environment</em> to combine selected values in the Dashboard environment;
-          switches contribute their option name when enabled. With none selected, recognized environment options
+          <em>Use in reporting environment</em> to use the selected values (never the option names) as the Dashboard
+          environment: <code>--env int</code> gives <code>int</code>, and with <code>--color green</code> also marked,
+          <code>int-green</code>; an enabled switch contributes its label. With none selected, recognized environment options
           keep their existing behavior. Applies to every user.</div>
         <div class="grid-scroll" style="overflow-x:auto;">
           <table class="admin-table" id="gridArgsTable" style="width:100%;min-width:980px;">
@@ -895,6 +897,21 @@ function _gaSelect(options, value, onchange, disabled) {
   return sel;
 }
 
+// On/off with value: the option is written with its value ("--tracing on" or "--tracing=on"), which also sets the format.
+function _gaToggleText(a) {
+  if (!a.flag) return '';
+  if (!a.value) return a.flag;
+  return a.style === 'joined' ? `${a.flag}=${a.value}` : `${a.flag} ${a.value}`;
+}
+
+function _gaSetToggleText(a, text) {
+  const m = text.trim().match(/^(\S+?)(=|\s+)([\s\S]*)$/);
+  if (!m) { a.flag = text.trim(); a.value = ''; return; }
+  a.flag = m[1];
+  a.style = m[2] === '=' ? 'joined' : 'separate';
+  a.value = m[3].trim();
+}
+
 function _gaPassedAs(a) {
   if (!a.flag) return '';
   if (a.kind === 'switch') return a.default ? `${a.flag}` : `${a.flag} (when ticked)`;
@@ -961,11 +978,20 @@ function renderGridArgs() {
     const refresh = () => { preview.textContent = _gaPassedAs(a); };
     const label = _gaEl('input', { type: 'text', value: a.label || '', placeholder: 'Environment', maxLength: 60,
       oninput: (e) => { a.label = e.target.value; } });
-    const flag = _gaEl('input', { type: 'text', value: a.flag || '', placeholder: '--env', maxLength: 66,
-      oninput: (e) => { a.flag = e.target.value.trim(); refresh(); renderReservedGridArgs(); } });
+    const toggle = a.kind === 'toggle';
+    const flag = _gaEl('input', { type: 'text', value: toggle ? _gaToggleText(a) : a.flag || '',
+      placeholder: toggle ? '--tracing on' : '--env', maxLength: toggle ? 267 : 66,
+      title: toggle ? 'The option and its value: --tracing on, or --tracing=on for the joined format' : '',
+      oninput: (e) => {
+        if (a.kind === 'toggle') _gaSetToggleText(a, e.target.value);
+        else a.flag = e.target.value.trim();
+        style.value = a.style === 'joined' ? 'joined' : 'separate';
+        refresh(); renderReservedGridArgs();
+      } });
     const kind = _gaSelect(_GA_KINDS, a.kind, (e) => {
       const next = e.target.value;
-      if (next === 'toggle') a.value = (typeof a.default === 'string' ? a.default : '') || a.value || (a.values || [])[0] || '';
+      if (next === 'toggle' && /[\s=]/.test(a.flag || '')) _gaSetToggleText(a, a.flag);   // "--tracing on" typed first
+      else if (next === 'toggle') a.value = (typeof a.default === 'string' ? a.default : '') || a.value || (a.values || [])[0] || '';
       a.default = next === 'choice'
         ? (typeof a.default === 'string' ? a.default : a.default ? a.value || (a.values || [])[0] || '' : '')
         : (typeof a.default === 'boolean' ? a.default : !!a.default);
@@ -973,12 +999,13 @@ function renderGridArgs() {
       renderGridArgs();
     });
     const style = _gaSelect(_GA_STYLES, a.style === 'joined' ? 'joined' : 'separate',
-      (e) => { a.style = e.target.value; refresh(); }, a.kind === 'switch');
-    const values = _gaEl('input', { type: 'text', value: a.kind === 'toggle' ? a.value || '' : (a.values || []).join(', '),
-      placeholder: a.kind === 'toggle' ? 'SIT' : 'smoke, regression', disabled: a.kind === 'switch',
+      (e) => { a.style = e.target.value; refresh(); }, a.kind === 'switch' || toggle);
+    if (toggle) style.title = 'Set by the option text: "--opt value" or "--opt=value"';
+    // Switches have no value, and an On/off with value carries its value in the option text: greyed out, not saved.
+    const values = _gaEl('input', { type: 'text', value: toggle ? '' : (a.values || []).join(', '),
+      placeholder: toggle ? 'in the option' : 'smoke, regression', disabled: a.kind === 'switch' || toggle,
       onchange: (e) => {
-        if (a.kind === 'toggle') a.value = e.target.value;
-        else a.values = e.target.value.split(',').map(v => v.trim()).filter(Boolean);
+        a.values = e.target.value.split(',').map(v => v.trim()).filter(Boolean);
         renderGridArgs();
       } });
     let def;
